@@ -1,0 +1,14 @@
+{
+  "commit": "73f67ececffd4820a9c05036d02b19e3cc8154f5",
+  "runId": "46196825875",
+  "records": [
+    {
+      "status": "reserved",
+      "payer": "5HBqG8RN2WMPKhwq4AfGEPRBGsn82JQc28JU5pKCYW2QZFtW",
+      "runtime": 1014040,
+      "genesis": "0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800",
+      "miner": "5CXoZ2p3igZqQgTnTV4WGZ6raVqqEkoD8W94AfuRpeLPjMmY",
+      "model": "qwen/qwen3-1.7b"
+    }
+  ]
+}
