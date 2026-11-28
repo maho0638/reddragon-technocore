@@ -4,7 +4,7 @@ import { decodeAddress } from '@polkadot/util-crypto';
 import { createDirectSessionRuntime } from './node_modules/@flop-labs/sdk/dist/compute-channel/direct-session-chain.js';
 import { verifyMinerProof } from './flop-miner-proof.mjs';
 import { MINERS } from './flop-miners.mjs';
-import { checkBudget, DURATION, ESCROW, GENESIS, MAX_BLOCKS, PAYER } from './flop-spend.mjs';
+import { checkBudget, DURATION, GENESIS, MAX_BLOCKS, PAYER } from './flop-spend.mjs';
 
 const deny = () => { throw new Error('READ_ONLY'); };
 
@@ -58,7 +58,7 @@ export async function assessMiners(api) {
     try {
       const runtime = await createDirectSessionRuntime({
         api, ...candidate, signer: { address: PAYER, signer: { signPayload: deny, signRaw: deny } },
-        via: 'force', maxDurationSeconds: DURATION, maxFlop: ESCROW,
+        via: 'force', maxDurationSeconds: DURATION, maxFlop: available - reserve,
       });
       if (!registries.has(candidate.model)) registries.set(candidate.model, runtime.resolveIdentity());
       const registry = await registries.get(candidate.model);
@@ -85,15 +85,15 @@ export async function assessMiners(api) {
       row.calibrated = cap.status === 'fulfilled' && cap.value.isSome &&
         BigInt(block) < cap.value.unwrap().acceptedAt.toBigInt() + lease;
       row.verified = Boolean(row.paidChannel && row.calibrated);
-      const quote = await api.tx.computeChannel.forceOpen(candidate.miner, registry.modelHash, registry.measuredRoot,
-        registry.decodePolicyHash, registry.precision, decodeAddress(PAYER),
-        { maxTurns: 1, maxDuration: runtime.maxDuration, reattestEvery: 1 }, ESCROW, 0n).paymentInfo(PAYER);
-      row.fee = quote.partialFee.toBigInt();
       row.blocks = runtime.maxDuration;
       if (rate.status === 'fulfilled') row.floor = BigInt(rate.value.toString()) * row.blocks * tariff;
-      row.total = ESCROW + row.fee;
+      assert.ok(typeof row.floor === 'bigint' && row.floor > 0n, 'ESCROW_FLOOR_UNAVAILABLE');
+      const quote = await api.tx.computeChannel.forceOpen(candidate.miner, registry.modelHash, registry.measuredRoot,
+        registry.decodePolicyHash, registry.precision, decodeAddress(PAYER),
+        { maxTurns: 1, maxDuration: runtime.maxDuration, reattestEvery: 1 }, row.floor, 0n).paymentInfo(PAYER);
+      row.fee = quote.partialFee.toBigInt();
       assert.ok(row.blocks <= BigInt(MAX_BLOCKS), 'DURATION_EXCEEDS_APPROVAL');
-      checkBudget({ fee: row.fee, available, reserve, floor: row.floor });
+      Object.assign(row, checkBudget({ fee: row.fee, available, reserve, floor: row.floor }));
       row.budgetOk = true;
     } catch (error) {
       row.blocked = error.message;

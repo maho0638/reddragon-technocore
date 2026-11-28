@@ -6,7 +6,7 @@ import { FlopChainSubmitter } from './node_modules/@flop-labs/sdk/dist/compute-c
 import { u8aEq } from '@polkadot/util';
 import { assessMiners } from './flop-miner-readiness.mjs';
 import { selectMiner } from './flop-miners.mjs';
-import { checkBudget, DURATION, ESCROW, GENESIS, MAX_BLOCKS, PAYER, spendOnce } from './flop-spend.mjs';
+import { checkBudget, DURATION, GENESIS, MAX_BLOCKS, PAYER, spendOnce } from './flop-spend.mjs';
 
 // Call from the authorized runner with the existing signer and registry-bound miner proof check.
 export async function spendWithSdk({ api, signer, directory, approvedRuntime, approvedMiner, prompt, persistMetadata }) {
@@ -19,9 +19,9 @@ export async function spendWithSdk({ api, signer, directory, approvedRuntime, ap
   assert.equal(assessment.runtime, approvedRuntime);
   const candidate = selectMiner(assessment.candidates);
   assert.ok(candidate && candidate.id === approvedMiner, 'MINER_SELECTION_REQUIRES_APPROVAL');
-  const { miner, model, endpoint, enclaveKey, registry } = candidate;
+  const { miner, model, endpoint, enclaveKey, registry, escrow } = candidate;
   const opts = { api, signer, miner, model, endpoint, via: 'force',
-    maxDurationSeconds: DURATION, maxFlop: ESCROW };
+    maxDurationSeconds: DURATION, maxFlop: escrow };
   const runtime = await createDirectSessionRuntime(opts);
   assert.equal(runtime.maxDuration, candidate.blocks);
   assert.ok(runtime.maxDuration <= BigInt(MAX_BLOCKS));
@@ -48,7 +48,7 @@ export async function spendWithSdk({ api, signer, directory, approvedRuntime, ap
       assert.ok(recordSubmission && !submitted && pallet === 'computeChannel' && method === 'forceOpen',
         'BUYER_WRITE_NOT_AUTHORIZED');
       assert.equal(args[0], miner);
-      assert.equal(args[7], ESCROW);
+      assert.equal(args[7], escrow);
       const head = await api.rpc.chain.getFinalizedHead();
       const at = await api.at(head);
       const [account, rate, health, quote] = await Promise.all([
@@ -61,6 +61,7 @@ export async function spendWithSdk({ api, signer, directory, approvedRuntime, ap
       const frozen = account.data.frozen.toBigInt();
       checkBudget({
         fee: quote.partialFee.toBigInt(),
+        escrow,
         available: free - frozen,
         reserve: at.consts.balances.existentialDeposit.toBigInt(),
         floor: BigInt(rate.toString()) * runtime.maxDuration *
@@ -78,7 +79,7 @@ export async function spendWithSdk({ api, signer, directory, approvedRuntime, ap
     },
   });
   return spendOnce({
-    directory, approvedRuntime, prompt, candidate, persistMetadata,
+    directory, approvedRuntime, prompt, candidate, persistMetadata, escrow,
     runtime: { genesisHash: GENESIS, payer: signer.address, specVersion: specVersion() },
     runSession: (options, persistSubmission, persistFinalized) => {
       recordSubmission = persistSubmission;

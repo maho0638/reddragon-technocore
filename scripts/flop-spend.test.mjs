@@ -3,8 +3,9 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { checkBudget, ESCROW, GENESIS, MAX_FEE, MINER, MODEL, PAYER, spendOnce } from './flop-spend.mjs';
+import { checkBudget, GENESIS, MAX_FEE, MINER, MODEL, PAYER, spendOnce } from './flop-spend.mjs';
 
+const ESCROW = 78_968_253_966_384_000n;
 const runtime = { payer: PAYER, genesisHash: GENESIS, specVersion: 123 };
 const channelId = Buffer.alloc(32, 42);
 const root = Buffer.alloc(32, 43);
@@ -21,7 +22,7 @@ async function fixture(t, overrides = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'flop-spend-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const read = () => readFile(join(directory, 'reddragon-flop-spend.jsonl'), 'utf8');
-  const options = { directory, runtime, approvedRuntime: 123, prompt: 'Summarize this public text.',
+  const options = { directory, runtime, escrow: ESCROW, approvedRuntime: 123, prompt: 'Summarize this public text.',
     runSession: async (opts, persistSubmission, persistFinalized) => {
       await opts.onPrepared(intent);
       assert.match(await read(), /"status":"prepared"/);
@@ -36,8 +37,9 @@ async function fixture(t, overrides = {}) {
 }
 
 test('fee, reserve, escrow floor and balance must all pass', () => {
-  const quote = { fee: MAX_FEE, reserve: 1n, floor: ESCROW, available: ESCROW + MAX_FEE + 1n };
-  checkBudget(quote);
+  const quote = { fee: MAX_FEE, reserve: 1n, floor: ESCROW, escrow: ESCROW, available: ESCROW + MAX_FEE + 1n };
+  assert.deepEqual(checkBudget(quote), { escrow: ESCROW, total: ESCROW + MAX_FEE, capacity: ESCROW });
+  assert.equal(checkBudget({ ...quote, escrow: undefined, available: 10n ** 19n }).escrow, ESCROW);
   for (const [patch, error] of [
     [{ fee: MAX_FEE + 1n }, /FEE_OUT/], [{ fee: 0n }, /FEE_OUT/],
     [{ reserve: 0n }, /INSUFFICIENT/], [{ floor: ESCROW + 1n }, /ESCROW_OUT/],

@@ -6,7 +6,6 @@ export const PAYER = '5HBqG8RN2WMPKhwq4AfGEPRBGsn82JQc28JU5pKCYW2QZFtW';
 export const MINER = '5Cm99adrc7guxVoT6YnC7LxUmmVgPamRsw9nVifRA9NUwDmd';
 export const MODEL = 'qwen/qwen3-8b';
 export const ENDPOINT = 'https://m14.floptest.xyz';
-export const ESCROW = 5_000_000_000_000_000n;
 export const MAX_FEE = 10_000_000_000_000_000n;
 export const DURATION = 1200;
 export const MAX_BLOCKS = 1200;
@@ -14,14 +13,15 @@ const HASH = /^0x[0-9a-f]{64}$/;
 const hex = bytes => '0x' + Buffer.from(bytes).toString('hex');
 const require = (condition, code) => { if (!condition) throw new Error(code); };
 
-export function checkBudget({ fee, available, reserve, floor }) {
-  require([fee, available, reserve, floor].every(value => typeof value === 'bigint'), 'BUDGET_UNAVAILABLE');
+export function checkBudget({ fee, available, reserve, floor, escrow = floor }) {
+  require([fee, available, reserve, floor, escrow].every(value => typeof value === 'bigint'), 'BUDGET_UNAVAILABLE');
   require(fee > 0n && fee <= MAX_FEE, 'FEE_OUT_OF_BOUNDS');
-  require(floor > 0n && floor <= ESCROW, 'ESCROW_OUT_OF_BOUNDS');
-  require(available >= ESCROW + fee + reserve && reserve > 0n, 'INSUFFICIENT_SPENDABLE_BALANCE');
+  require(floor > 0n && escrow >= floor, 'ESCROW_OUT_OF_BOUNDS');
+  require(available >= escrow + fee + reserve && reserve > 0n, 'INSUFFICIENT_SPENDABLE_BALANCE');
+  return { escrow, total: escrow + fee, capacity: available - fee - reserve };
 }
 
-export function classifySettlement(result, { channelId, root, gn, output, miner = MINER }) {
+export function classifySettlement(result, { channelId, root, gn, output, miner = MINER, escrow }) {
   const settlement = result.settlement ?? {};
   require(result.receipts?.length === 1 && result.reply?.trim() &&
     hex(result.receipts[0].runningRoot) === root && hex(result.receipts[0].output) === output &&
@@ -34,18 +34,19 @@ export function classifySettlement(result, { channelId, root, gn, output, miner 
     return { status: 'settlement-pending', channelId, txHash: settlement.txHash };
   }
   require(settlement.minerPaid > 0n && settlement.burned >= 0n &&
-    settlement.minerPaid + settlement.burned <= ESCROW, 'SETTLEMENT_PAYMENT_OUT_OF_BOUNDS');
+    settlement.minerPaid + settlement.burned <= escrow, 'SETTLEMENT_PAYMENT_OUT_OF_BOUNDS');
   return { status: 'paid-finalized', channelId, txHash: settlement.txHash,
     paid: settlement.minerPaid.toString(), faucetEligibility: 'unconfirmed' };
 }
 
 // Use a private durable directory, or await durable metadata writes on an ephemeral runner.
 // A stuck or incomplete journal blocks a replay until the original channel is reconciled.
-export async function spendOnce({ directory, approvedRuntime, prompt, runtime, runSession, persistMetadata, candidate = { miner: MINER, model: MODEL, endpoint: ENDPOINT } }) {
+export async function spendOnce({ directory, approvedRuntime, prompt, runtime, runSession, persistMetadata, escrow, candidate = { miner: MINER, model: MODEL, endpoint: ENDPOINT } }) {
   require(runtime.genesisHash === GENESIS && runtime.payer === PAYER &&
     Number.isSafeInteger(approvedRuntime) && approvedRuntime > 0 &&
     runtime.specVersion === approvedRuntime, 'RUNTIME_OR_PAYER_UNAPPROVED');
   require(typeof prompt === 'string' && prompt.trim() && Buffer.byteLength(prompt) <= 4096, 'WORKLOAD_REQUIRED');
+  require(typeof escrow === 'bigint' && escrow > 0n, 'ESCROW_OUT_OF_BOUNDS');
   const { miner, model, endpoint } = candidate;
   const permissions = await lstat(directory);
   require(permissions.isDirectory() && permissions.uid === process.getuid() && (permissions.mode & 0o077) === 0, 'PRIVATE_STATE_DIRECTORY_REQUIRED');
@@ -65,11 +66,11 @@ export async function spendOnce({ directory, approvedRuntime, prompt, runtime, r
     try { await parent.sync(); } finally { await parent.close(); }
     const result = await runSession({
       miner, model, endpoint, via: 'force',
-      prompt, maxTokens: 64, maxDurationSeconds: DURATION, maxFlop: ESCROW,
+      prompt, maxTokens: 64, maxDurationSeconds: DURATION, maxFlop: escrow,
       onPrepared: async candidate => {
         require(!preparing && candidate.genesisHash === GENESIS && candidate.agent === PAYER &&
           candidate.miner === miner && candidate.model === model && HASH.test(candidate.channelId) &&
-          HASH.test(candidate.sessionSeed) && candidate.escrow === ESCROW.toString(), 'INTENT_MISMATCH');
+          HASH.test(candidate.sessionSeed) && candidate.escrow === escrow.toString(), 'INTENT_MISMATCH');
         preparing = true;
         await record({ status: 'prepared', intent: candidate });
         intent = candidate;
@@ -99,9 +100,9 @@ export async function spendOnce({ directory, approvedRuntime, prompt, runtime, r
       openFinalized = true;
     });
     require(verified, 'MISSING_VERIFIED_RECEIPT');
-    const verdict = classifySettlement(result, verified);
+    const verdict = classifySettlement(result, { ...verified, escrow });
     await record(verdict);
-    return verdict;
+    return { ...verdict, answer: result.reply };
   } finally {
     await journal.close();
   }

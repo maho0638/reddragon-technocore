@@ -55,8 +55,9 @@ async function main() {
     api = await ApiPromise.create({ provider: new WsProvider('wss://testnet.flop.network/'), noInitWarn: true });
     const result = await spendWithSdk({ api, signer, directory, persistMetadata,
       approvedRuntime: Number(FLOP_EXPECTED_RUNTIME), approvedMiner: FLOP_EXPECTED_MINER,
-      prompt: 'In one sentence, explain the difference between inclusion and finality on a blockchain.' });
-    console.log(JSON.stringify(result));
+      prompt: 'Give a three-item checklist for verifying a Testnet inference payment before requesting another faucet grant.' });
+    const balance = (await (await api.at(await api.rpc.chain.getFinalizedHead())).query.system.account(PAYER)).data.free;
+    console.log(JSON.stringify({ ...result, finalizedBalanceBaseUnits: balance.toString() }));
   } finally {
     signer.lock();
     try { await api?.disconnect(); } finally { await rm(directory, { recursive: true, force: true }); }
