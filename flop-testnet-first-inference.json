@@ -16,6 +16,14 @@
       "nonce": "9402141643390587203",
       "escrow": "78968253966384000",
       "maxDuration": "1200"
+    },
+    {
+      "status": "submission-prepared",
+      "channelId": "0x6e2dc0161d77bd67633e5775856e52efb84388aeb4d5468505680fbf47524494",
+      "txHash": "0x51040ba2d1cdac29452dbaa5d1c7702c8297bbcc1608df2c9d910c8c447a6ae5",
+      "accountNonce": "0",
+      "eraBirth": "361785",
+      "eraPeriod": "64"
     }
   ]
 }
