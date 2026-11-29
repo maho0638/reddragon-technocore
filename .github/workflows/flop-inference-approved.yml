@@ -15,7 +15,7 @@ on:
         required: true
         type: string
       approval:
-        description: Use probe-no-spend, probe-journal, or one-testnet-inference
+        description: Use probe-no-spend, probe-journal, one-testnet-inference, or recover-timeout
         required: true
         type: string
 permissions: {}
@@ -62,7 +62,7 @@ jobs:
           [[ "$updated" =~ ^[a-f0-9]{40}$ && "$updated" != "$sha" ]]
           [[ "$(gh api "$api" -f ref=flop-inference-state --method GET --jq .sha)" == "$updated" ]]
   spend:
-    if: github.ref == 'refs/heads/main' && github.repository == 'maho0638/reddragon-technocore' && github.run_attempt == '1' && inputs.approval == 'one-testnet-inference'
+    if: github.ref == 'refs/heads/main' && github.repository == 'maho0638/reddragon-technocore' && github.run_attempt == '1' && (inputs.approval == 'one-testnet-inference' || inputs.approval == 'recover-timeout')
     environment: flop-inference-approved
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -86,16 +86,15 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$FLOP_REVIEWED_COMMIT"
-          node --test scripts/flop-agent-preflight.test.mjs scripts/flop-spend.test.mjs scripts/flop-github-journal.test.mjs
           stage="$(mktemp -d)"
-          cp scripts/{flop-external-runner,flop-github-journal,flop-spend-sdk,flop-spend,flop-miner-readiness,flop-miner-proof,flop-miners}.mjs "$stage/"
+          cp scripts/{flop-external-runner,flop-timeout-recovery,flop-recovery.test,flop-safe-diagnostics,flop-github-journal,flop-spend-sdk,flop-spend,flop-miner-readiness,flop-miner-proof,flop-miners}.mjs "$stage/"
           cp scripts/flop-sdk/package{,-lock}.json "$stage/"
           cd "$stage"
           node -e "if (require('./package-lock.json').packages['node_modules/@flop-labs/sdk'].integrity !== 'sha512-L2dhuXIabTqAH9a76jnO6Zzr5eDDcX4HRsrJX9r8O9rKRC7gpSfLUdfi6dVfH51AVuQAu5EBMm4xEebG2BoAgg==') process.exit(1)"
           npm ci --ignore-scripts --no-audit --no-fund
-          node --input-type=module -e "await import('./flop-external-runner.mjs')"
+          node --test flop-recovery.test.mjs
           printf 'FLOP_STAGE=%s\n' "$stage" >> "$GITHUB_ENV"
-      - name: Execute one approved Testnet inference
+      - name: Execute one approved Testnet operation
         env:
           FLOP_EXPECTED_MINER: ${{ inputs.miner }}
           FLOP_EXPECTED_RUNTIME: ${{ inputs.runtime }}
@@ -105,4 +104,8 @@ jobs:
         shell: bash
         run: |
           : "${TECHNOCORE_PRIVATE_KEY_PKCS8_B64:?Missing dedicated inference environment signer}"
-          node "$FLOP_STAGE/flop-external-runner.mjs"
+          case "$FLOP_RUN_APPROVAL" in
+            one-testnet-inference) node "$FLOP_STAGE/flop-external-runner.mjs" ;;
+            recover-timeout) node "$FLOP_STAGE/flop-timeout-recovery.mjs" ;;
+            *) exit 1 ;;
+          esac

@@ -13,6 +13,7 @@ on:
       - 'scripts/flop-spend.test.mjs'
       - 'scripts/flop-github-journal*.mjs'
       - 'scripts/flop-external-runner.mjs'
+      - 'scripts/flop-safe-diagnostics.mjs'
       - 'scripts/flop-sdk/package*.json'
       - '.github/workflows/flop-inference-approved.yml'
 permissions:
@@ -32,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$(mktemp -d)"
-          cp "$GITHUB_WORKSPACE"/scripts/{flop-registry-readiness,flop-miner-proof,flop-miner-readiness,flop-miners,flop-spend,flop-spend-sdk,flop-external-runner,flop-github-journal}.mjs .
+          cp "$GITHUB_WORKSPACE"/scripts/{flop-registry-readiness,flop-miner-proof,flop-miner-readiness,flop-miners,flop-spend,flop-spend-sdk,flop-external-runner,flop-safe-diagnostics,flop-github-journal}.mjs .
           cp "$GITHUB_WORKSPACE"/scripts/flop-sdk/package{,-lock}.json .
           node -e "if (require('./package-lock.json').packages['node_modules/@flop-labs/sdk'].integrity !== 'sha512-L2dhuXIabTqAH9a76jnO6Zzr5eDDcX4HRsrJX9r8O9rKRC7gpSfLUdfi6dVfH51AVuQAu5EBMm4xEebG2BoAgg==') process.exit(1)"
           npm ci --ignore-scripts --no-audit --no-fund

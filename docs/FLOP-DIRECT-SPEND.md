@@ -27,3 +27,18 @@ The user selects **Actions → FLOP one-shot approved Testnet inference → Run 
 An atomic create-only reservation on the state branch blocks competing and subsequent runs. Each append must match the previous blob SHA. The opening transaction is broadcast only after GitHub acknowledges the durable hash, nonce and mortal era record. The finalized opening and the verified receipt's root are recorded before the payment acknowledgement. Ambiguous or rejected writes stop execution.
 
 The public journal contains only approved metadata such as public addresses, channel and transaction hashes, and state transitions. It has no secrets, prompts, output, signed transaction bytes or recovery material. The private working journal is ephemeral. Runner loss can prevent recovery of the original session key and inference output. Reconcile the recorded hash and channel against finalized chain history and retain the reservation. Any recovery extrinsic requires a separate review and budget. No faucet request or automatic recovery runs.
+
+## Refund the first expired, acknowledged channel
+
+The separately approved mode `recover-timeout` targets the original RedDragon
+channel `0x6e2dc0161d77bd67633e5775856e52efb84388aeb4d5468505680fbf47524494`.
+After separately reviewing the launcher and pinning its reviewed code revision,
+use miner `m11` and the fresh runtime value with this mode. The protected
+environment must approve the operation. Only `computeChannel.timeout` is
+allowed. The channel must still be open, have no transcript or consumed work,
+and be past both opening-anchor deadlines. Fee and account-reserve checks apply.
+
+The initial spend reservation remains in place. A separate create-only timeout
+journal records the prepared transaction before broadcast. Existing or ambiguous
+reservations block another send. Reconcile the finalized refund event and closed
+channel before any separately reviewed inference. A refund is not a miner payment.

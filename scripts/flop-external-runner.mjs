@@ -9,11 +9,12 @@ import { cryptoWaitReady, encodeAddress } from '@polkadot/util-crypto';
 import { base58Encode } from '@polkadot/util-crypto';
 import { spendWithSdk } from './flop-spend-sdk.mjs';
 import { createGitHubJournal } from './flop-github-journal.mjs';
+import { safeFailure } from './flop-safe-diagnostics.mjs';
 import { PAYER } from './flop-spend.mjs';
 
 const DID = 'did:key:z6MkuhrsP4tDZjWYdZLPxaur19WvrF1yuLGsGB2S8Q1gwS6K';
 
-function loadExistingSigner(encoded) {
+export function loadExistingSigner(encoded) {
   assert.match(encoded ?? '', /^[A-Za-z0-9+/]+=*$/, 'EXISTING_SIGNER_REQUIRED');
   const der = Buffer.from(encoded, 'base64');
   let seed;
@@ -65,8 +66,8 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch(() => {
-    console.error('FLOP_EXECUTION_STOPPED: inspect the GitHub journal and finalized chain before any further action');
+  main().catch(error => {
+    console.error(JSON.stringify({ event: 'flop-inference-failed', ...safeFailure(error) }));
     process.exitCode = 1;
   });
 }
