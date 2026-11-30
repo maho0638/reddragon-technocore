@@ -180,13 +180,14 @@ jobs:
           fi
           selected=$(jq -cer --arg model "$MODEL" --arg payer "$payer" '
             [.data[]
-             | select(.offer.model_slug == $model)
+             | select(.model_slug == $model)
              | select(.offer.miner | type == "string" and test("^[1-9A-HJ-NP-Za-km-z]{47,49}$") and . != $payer)
              | select(.endpoint | type == "string" and test("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^[:space:]]*)?$"))
              | select(.offer.minEscrow | type == "string" and test("^[1-9][0-9]{0,29}$"))
              | {miner:.offer.miner, endpoint, minEscrow:.offer.minEscrow}]
             | sort_by([(.minEscrow | length), .minEscrow])
             | unique_by(.miner + "|" + .endpoint)
+            | sort_by([(.minEscrow | length), .minEscrow])
             | .[0] // empty
           ' "$dir/offers.json") || { echo 'NO_MATCHING_VALID_OFFER_FOR_MODEL'; exit 1; }
           MINER=$(jq -er '.miner' <<<"$selected")
