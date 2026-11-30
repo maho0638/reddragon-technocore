@@ -8,6 +8,14 @@
       "payer": "5HBqG8RN2WMPKhwq4AfGEPRBGsn82JQc28JU5pKCYW2QZFtW",
       "genesis": "0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800",
       "runtime": 1014042
+    },
+    {
+      "status": "recovery-prepared",
+      "channelId": "0x6e2dc0161d77bd67633e5775856e52efb84388aeb4d5468505680fbf47524494",
+      "txHash": "0x85267dd7fc964eeac4701f9b1114a5c59f9fccd7cbe6ffb2d8adb6415f0c70e2",
+      "accountNonce": "1",
+      "eraBirth": "468772",
+      "eraPeriod": "64"
     }
   ]
 }
