@@ -1,0 +1,52 @@
+name: FLOP Testnet timeout refund approval
+on:
+  workflow_dispatch:
+    inputs:
+      approval:
+        description: Approve the fixed expired RedDragon Testnet channel
+        type: choice
+        required: true
+        options:
+          - review-only
+          - recover-timeout
+permissions: {}
+concurrency:
+  group: reddragon-flop-testnet-payer
+  cancel-in-progress: false
+jobs:
+  refund:
+    if: github.repository == 'maho0638/reddragon-technocore' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.approval == 'recover-timeout'
+    environment: flop-inference-approved
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 8769accb993e9d7102b12e69f0ad9abea3821da3
+          path: reviewed-recovery
+          persist-credentials: false
+      - name: Stage reviewed recovery and locked SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C reviewed-recovery rev-parse HEAD)" = 8769accb993e9d7102b12e69f0ad9abea3821da3
+          stage=$(mktemp -d)
+          cp reviewed-recovery/scripts/{flop-external-runner,flop-github-journal,flop-safe-diagnostics,flop-spend-sdk,flop-spend,flop-miner-readiness,flop-miner-proof,flop-miners}.mjs "$stage/"
+          cp scripts/flop-timeout-recovery-approved.mjs "$stage/"
+          cp scripts/flop-refund-sdk/package{,-lock}.json "$stage/"
+          npm ci --prefix "$stage" --ignore-scripts --no-audit --no-fund
+          printf 'FLOP_STAGE=%s\n' "$stage" >>"$GITHUB_ENV"
+      - name: Submit and verify the approved Testnet refund
+        env:
+          FLOP_RUN_APPROVAL: recover-timeout
+          FLOP_EXPECTED_MINER: m11
+          FLOP_EXPECTED_RUNTIME: '1014042'
+          FLOP_REVIEWED_COMMIT: ${{ github.sha }}
+          TECHNOCORE_PRIVATE_KEY_PKCS8_B64: ${{ secrets.FLOP_INFERENCE_SIGNER_PKCS8_B64 }}
+          FLOP_JOURNAL_TOKEN: ${{ github.token }}
+        run: node "$FLOP_STAGE/flop-timeout-recovery-approved.mjs"
