@@ -1,7 +1,8 @@
 {
-  "phase": "inference-pending",
+  "phase": "faucet",
   "tasks": [
-    "247e1898bd45eb095b9e01f895fb3467d869cfa552a12a34c28a3c2bc92c9397"
+    "247e1898bd45eb095b9e01f895fb3467d869cfa552a12a34c28a3c2bc92c9397",
+    "6e609bc4a8ff6a122c3ae9ed06f2f53a578246962efcdac759ec6f9529e4fbca"
   ],
   "reconciliations": [
     {
@@ -18,11 +19,6 @@
       "inferenceSettlementTx": null
     }
   ],
-  "task": "6e609bc4a8ff6a122c3ae9ed06f2f53a578246962efcdac759ec6f9529e4fbca",
-  "attempt": {
-    "run_id": "46516660800",
-    "miner": "5HZ8JKhqhSWy4NPdvvsuKt46CwxXDR3c4FW55HUqnpgFxvBx",
-    "endpoint": "https://m04.flopmesh.com",
-    "escrow_flop": "8.500000000000000000"
-  }
+  "settlement_tx": "0x8d763e85385d06fccc39830deaf9310fa346e89d51132ed84f61914d1b010827",
+  "nonce": "1796074193322"
 }
