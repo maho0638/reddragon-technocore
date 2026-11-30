@@ -9,13 +9,14 @@ on:
         options:
           - review-only
           - recover-timeout
+          - recover-m34-timeout
 permissions: {}
 concurrency:
   group: reddragon-flop-testnet-payer
   cancel-in-progress: false
 jobs:
   refund:
-    if: github.repository == 'maho0638/reddragon-technocore' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.approval == 'recover-timeout'
+    if: github.repository == 'maho0638/reddragon-technocore' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && (inputs.approval == 'recover-timeout' || inputs.approval == 'recover-m34-timeout')
     environment: flop-inference-approved
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -43,8 +44,8 @@ jobs:
           printf 'FLOP_STAGE=%s\n' "$stage" >>"$GITHUB_ENV"
       - name: Submit and verify the approved Testnet refund
         env:
-          FLOP_RUN_APPROVAL: recover-timeout
-          FLOP_EXPECTED_MINER: m11
+          FLOP_RUN_APPROVAL: ${{ inputs.approval }}
+          FLOP_EXPECTED_MINER: ${{ inputs.approval == 'recover-m34-timeout' && 'm34' || 'm11' }}
           FLOP_EXPECTED_RUNTIME: '1014042'
           FLOP_REVIEWED_COMMIT: ${{ github.sha }}
           TECHNOCORE_PRIVATE_KEY_PKCS8_B64: ${{ secrets.FLOP_INFERENCE_SIGNER_PKCS8_B64 }}

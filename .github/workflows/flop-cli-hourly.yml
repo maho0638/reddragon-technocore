@@ -165,21 +165,38 @@ jobs:
           padded="$padded$escrow"
           amount="0.${padded: -18}"
           if (( ${#escrow} > 18 )); then amount="${escrow:0:-18}.${escrow: -18}"; fi
-          state=$(jq --arg id "$id" '.phase = "inference-pending" | .task = $id' <<<"$state")
+          state=$(jq --arg id "$id" --arg run "$GITHUB_RUN_ID" --arg miner "$MINER" --arg escrow "$amount" '
+            .phase = "inference-pending" | .task = $id |
+            .attempt = {run_id:$run, miner:$miner, escrow_flop:$escrow}
+          ' <<<"$state")
           save
           if ! "${signed[@]}" session run --via offer --miner "$MINER" --endpoint "$ENDPOINT" \
             --model "$MODEL" --max-flop "$amount" --prompt "$TASK" --json >"$dir/result.json" 2>"$dir/session.err"; then
-            channel=$(jq -sr 'last | .channel // "" | select(test("^0x[a-f0-9]{64}$"))' "$dir/session.err") || channel=
-            state=$(jq --arg channel "$channel" '.channel = $channel' <<<"$state")
+            # Warnings may precede the CLI JSON. Extract public identifiers and
+            # fixed diagnostic codes without printing arbitrary stderr or prompts.
+            diagnostic=$(jq -Rsc '
+              def field($re): [match($re; "g").captures[0].string] | last // "";
+              {
+                channel: field("\"channel\"[[:space:]]*:[[:space:]]*\"(0x[a-f0-9]{64})\""),
+                tx_hint: field("Transaction outcome unconfirmed[^\\n]*?(0x[a-f0-9]{64})"),
+                code: (if test("Transaction outcome unconfirmed") then "OPEN_OUTCOME_UNCONFIRMED"
+                  elif test("expected computeChannel[.]ChannelOpened") then "OPEN_EVENT_NOT_DECODED"
+                  elif test("no live signed offer") then "NO_LIVE_SIGNED_OFFER"
+                  elif test("model must resolve to one verified registry identity") then "MODEL_IDENTITY_UNRESOLVED"
+                  elif test("miner did not advertise a session authentication challenge") then "MINER_SESSION_AUTH_UNAVAILABLE"
+                  else "CLI_FAILURE_UNCLASSIFIED" end)
+              }
+            ' "$dir/session.err")
+            state=$(jq --argjson d "$diagnostic" '.channel = $d.channel | .diagnostic = $d' <<<"$state")
             save
-            echo 'Inference held for reconciliation. Its task will not be replayed automatically.'
+            echo "Inference held for reconciliation ($(jq -r .code <<<"$diagnostic"))."
             exit 1
           fi
           tx=$(jq -er 'select(.cooperative == true and .verified_turns > 0 and (.reply | length > 0)) |
             .settle_tx | select(test("^0x[a-f0-9]{64}$"))' "$dir/result.json")
           nonce=$(date +%s%3N)
           state=$(jq --arg id "$id" --arg tx "$tx" --arg nonce "$nonce" '
-            .tasks += [$id] | .phase = "faucet" | .settlement_tx = $tx | .nonce = $nonce | del(.task,.channel)
+            .tasks += [$id] | .phase = "faucet" | .settlement_tx = $tx | .nonce = $nonce | del(.task,.channel,.attempt,.diagnostic)
           ' <<<"$state")
           save
           echo "Verified inference settled: $tx"
