@@ -1,0 +1,154 @@
+name: FLOP CLI Testnet hourly
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: reddragon-flop-testnet-payer
+  cancel-in-progress: false
+jobs:
+  testnet:
+    if: github.repository == 'maho0638/reddragon-technocore' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    environment: flop-cli-hourly
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FLOP_ENABLED: ${{ vars.FLOP_CLI_ENABLED }}
+      FLOP_INDEXER_URL: ${{ vars.FLOP_CLI_INDEXER_URL }}
+      MINER: ${{ vars.FLOP_CLI_MINER }}
+      ENDPOINT: ${{ vars.FLOP_CLI_MINER_HTTPS }}
+      MODEL: ${{ vars.FLOP_CLI_MODEL }}
+      TASK: ${{ vars.FLOP_CLI_TASK }}
+    steps:
+      - name: Check the activation switch
+        shell: bash
+        run: |
+          if [[ "$FLOP_ENABLED" != true ]]; then
+            echo 'FLOP CLI Testnet automation is disabled.'
+          fi
+      - name: Install the reviewed official CLI
+        if: env.FLOP_ENABLED == 'true'
+        shell: bash
+        run: npm install --prefix "$RUNNER_TEMP/flop-cli" --ignore-scripts --no-audit --no-fund @flop-labs/cli@0.10.5
+      - name: Reconcile faucet or run one real task with the official CLI
+        if: env.FLOP_ENABLED == 'true'
+        shell: bash
+        env:
+          FLOP_KEYSTORE: ${{ secrets.FLOP_CLI_KEYSTORE_JSON }}
+          FLOP_KEYSTORE_PASSWORD: ${{ secrets.FLOP_CLI_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          payer=5HBqG8RN2WMPKhwq4AfGEPRBGsn82JQc28JU5pKCYW2QZFtW
+          old_channel=0x6e2dc0161d77bd67633e5775856e52efb84388aeb4d5468505680fbf47524494
+          branch=flop-inference-state
+          path="repos/$GITHUB_REPOSITORY/contents/flop-cli-hourly.json"
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          : "${FLOP_KEYSTORE:?Missing existing RedDragon encrypted JSON keystore}"
+          : "${FLOP_KEYSTORE_PASSWORD:?Missing keystore password}"
+          printf '%s' "$FLOP_KEYSTORE" > "$dir/signer.json"
+          unset FLOP_KEYSTORE
+          cli=("$RUNNER_TEMP/flop-cli/node_modules/.bin/flop" --offline --network testnet --rpc wss://testnet.flop.network/)
+          signed=("${cli[@]}" --keystore "$dir/signer.json" --password-env FLOP_KEYSTORE_PASSWORD)
+          "${cli[@]}" keys inspect "$dir/signer.json" --json |
+            jq -e --arg payer "$payer" '.address == $payer and .encrypted and (.encoding.content | index("ed25519") != null)' >/dev/null
+
+          state='{"phase":"idle","tasks":[]}'
+          sha=
+          if gh api --method GET "$path" -f ref="$branch" >"$dir/state.json" 2>"$dir/github.err"; then
+            sha=$(jq -er '.sha | select(test("^[a-f0-9]{40}$"))' "$dir/state.json")
+            state=$(jq -er '.content' "$dir/state.json" | base64 --decode)
+          elif ! grep -q 'HTTP 404' "$dir/github.err"; then
+            echo 'FLOP state read failed.'
+            exit 1
+          fi
+          save() {
+            local content
+            content=$(printf '%s' "$state" | base64 -w0)
+            local args=(-f "branch=$branch" -f "message=Record FLOP CLI Testnet state" -f "content=$content")
+            if [[ -n "$sha" ]]; then args+=(-f "sha=$sha"); fi
+            sha=$(gh api --method PUT "$path" "${args[@]}" --jq .content.sha)
+            [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          }
+          phase=$(jq -er '.phase' <<<"$state")
+          case "$phase" in
+            inference-pending)
+              echo 'Prior inference outcome requires finalized reconciliation in the state journal.'
+              exit 1 ;;
+            faucet)
+              due=$(jq -er '.retry_at // 0' <<<"$state")
+              now=$(date +%s)
+              if (( now < due )); then exit 0; fi
+              nonce=$(jq -er '.nonce' <<<"$state")
+              if "${signed[@]}" faucet request "$payer" --nonce "$nonce" --json >"$dir/faucet.json" 2>"$dir/faucet.err"; then
+                if jq -e '.finalized == true and (.tx_hash | test("^0x[a-f0-9]{64}$"))' "$dir/faucet.json" >/dev/null; then
+                  tx=$(jq -er '.tx_hash' "$dir/faucet.json")
+                  state=$(jq --arg tx "$tx" '.phase = "idle" | .faucet_tx = $tx | del(.nonce,.retry_at)' <<<"$state")
+                  save
+                  echo "Faucet finalized: $tx"
+                else
+                  echo 'Faucet is awaiting finality. The existing nonce will be reused.'
+                  exit 0
+                fi
+              else
+                wait=$(jq -ser 'last | .retry_after_seconds // 3600 | select(type == "number" and . >= 0 and . <= 604800 and . == floor)' "$dir/faucet.err") || wait=3600
+                state=$(jq --argjson retry "$((now + wait))" '.retry_at = $retry' <<<"$state")
+                save
+                echo 'Faucet claim deferred. The existing nonce is retained.'
+                exit 0
+              fi ;;
+            idle) ;;
+            *) echo 'Unrecognized FLOP state.'; exit 1 ;;
+          esac
+
+          if [[ -z "$TASK" ]]; then echo 'No real task configured.'; exit 0; fi
+          id=$(printf '%s' "$TASK" | sha256sum | cut -d' ' -f1)
+          if jq -e --arg id "$id" '.tasks | index($id) != null' <<<"$state" >/dev/null; then
+            echo 'Configured task already settled.'
+            exit 0
+          fi
+          [[ "$FLOP_INDEXER_URL" =~ ^https://[A-Za-z0-9.-]+/?$ && "$ENDPOINT" =~ ^https://[A-Za-z0-9.-]+$ ]]
+          [[ "$MINER" =~ ^[1-9A-HJ-NP-Za-km-z]{47,49}$ && "$MINER" != "$payer" ]]
+          [[ "$MODEL" =~ ^[a-z0-9][a-z0-9./_-]+$ ]]
+          "${cli[@]}" channel list --agent "$payer" --include-closed --json >"$dir/channels.json"
+          jq -e --arg old "$old_channel" '
+            def terminal: if (.state|type) == "string" then (.state|ascii_downcase) == "closed"
+                          else (.state|keys|map(ascii_downcase)|index("closed")) != null end;
+            (.channels | any(.channel_id == $old and terminal)) and (.channels | all(terminal))
+          ' "$dir/channels.json" >/dev/null || { echo 'Earlier channel must be reconciled first.'; exit 1; }
+
+          curl --fail --silent --show-error --max-time 15 "${FLOP_INDEXER_URL%/}/api/session-offers" >"$dir/offers.json"
+          escrow=$(jq -er --arg miner "$MINER" --arg endpoint "$ENDPOINT" --arg model "$MODEL" '
+            [.data[] | select(.offer.miner == $miner and .endpoint == $endpoint and .model_slug == $model)
+             | .offer.minEscrow | select(type=="string" and test("^[1-9][0-9]{0,29}$"))]
+            | sort_by(length, .) | first
+          ' "$dir/offers.json")
+          # Use the current offer minimum as the CLI escrow, expressed in FLOP.
+          # The official CLI validates miner-signed offers and enforces the selected route.
+          printf -v padded '%018d' 0
+          padded="$padded$escrow"
+          amount="0.${padded: -18}"
+          if (( ${#escrow} > 18 )); then amount="${escrow:0:-18}.${escrow: -18}"; fi
+          state=$(jq --arg id "$id" '.phase = "inference-pending" | .task = $id' <<<"$state")
+          save
+          if ! "${signed[@]}" session run --via offer --miner "$MINER" --endpoint "$ENDPOINT" \
+            --model "$MODEL" --max-flop "$amount" --prompt "$TASK" --json >"$dir/result.json" 2>"$dir/session.err"; then
+            channel=$(jq -sr 'last | .channel // "" | select(test("^0x[a-f0-9]{64}$"))' "$dir/session.err") || channel=
+            state=$(jq --arg channel "$channel" '.channel = $channel' <<<"$state")
+            save
+            echo 'Inference held for reconciliation. Its task will not be replayed automatically.'
+            exit 1
+          fi
+          tx=$(jq -er 'select(.cooperative == true and .verified_turns > 0 and (.reply | length > 0)) |
+            .settle_tx | select(test("^0x[a-f0-9]{64}$"))' "$dir/result.json")
+          nonce=$(date +%s%3N)
+          state=$(jq --arg id "$id" --arg tx "$tx" --arg nonce "$nonce" '
+            .tasks += [$id] | .phase = "faucet" | .settlement_tx = $tx | .nonce = $nonce | del(.task,.channel)
+          ' <<<"$state")
+          save
+          echo "Verified inference settled: $tx"
