@@ -2,14 +2,30 @@ name: FLOP CLI Testnet hourly
 on:
   schedule:
     - cron: '47 * * * *'
-  workflow_dispatch:
+  workflow_run:
+    workflows:
+      - RedDragon Technocore Agent
+      - RedDragon Technocore Agent Backup
+    types: [completed]
 permissions: {}
 concurrency:
   group: reddragon-flop-testnet-payer
   cancel-in-progress: false
 jobs:
   testnet:
-    if: github.repository == 'maho0638/reddragon-technocore' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    if: >-
+      github.repository == 'maho0638/reddragon-technocore' &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1' &&
+      (
+        github.event_name == 'schedule' ||
+        (
+          github.event_name == 'workflow_run' &&
+          github.event.workflow_run.event == 'schedule' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.conclusion == 'success'
+        )
+      )
     environment: flop-cli-hourly
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -126,6 +142,16 @@ jobs:
           print(json.dumps({'wait':3600 if seconds is None else seconds,'action':action}))
           PYFAUCET
           }
+          hour_bucket=$(date -u +%Y-%m-%dT%H)
+          locked_hour=$(jq -r '.hourly_lock.hour // ""' <<<"$state")
+          if [[ "$locked_hour" == "$hour_bucket" ]]; then
+            echo "HOURLY_LOCK_HELD hour=$hour_bucket; nonce/state unchanged."
+            exit 0
+          fi
+          state=$(jq --arg hour "$hour_bucket" --arg run "$GITHUB_RUN_ID" \
+            '.hourly_lock={hour:$hour,run_id:$run}' <<<"$state")
+          save
+
           run_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           state=$(jq --arg id "$GITHUB_RUN_ID" --arg event "$GITHUB_EVENT_NAME" --arg at "$run_started_at" \
             '.last_run={id:$id,event:$event,started_at:$at}' <<<"$state")
@@ -375,29 +401,46 @@ jobs:
           fi
           echo 'PHASE channel-check:complete closed=true'
 
-          echo "PHASE miner-offers:fetch url=$FLOP_INDEXER_URL model=$MODEL"
-          if ! curl --fail --silent --show-error --max-time 15 "${FLOP_INDEXER_URL%/}/api/session-offers" >"$dir/offers.json"; then
-            echo 'MINER_OFFER_FETCH_FAILED'
-            exit 1
-          fi
-          if ! jq -e '.data | type == "array"' "$dir/offers.json" >/dev/null; then
-            echo 'MINER_OFFER_SCHEMA_INVALID'
-            exit 1
-          fi
+          echo "PHASE miner-offers:fetch primary=$FLOP_INDEXER_URL model=$MODEL"
           rejected=$(jq -c 'if .retry_task.exclude_miner then [.retry_task.exclude_miner] else [] end' <<<"$state")
-          selected=$(jq -cer --arg model "$MODEL" --arg payer "$payer" --argjson rejected "$rejected" '
-            [.data[]
-             | select(.model_slug == $model)
-             | select(.offer.miner | type == "string" and test("^[1-9A-HJ-NP-Za-km-z]{47,49}$") and . != $payer)
-             | select(.offer.miner as $miner | ($rejected | index($miner)) == null)
-             | select(.endpoint | type == "string" and test("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^[:space:]]*)?$"))
-             | select(.offer.minEscrow | type == "string" and test("^[1-9][0-9]{0,29}$"))
-             | {miner:.offer.miner, endpoint, minEscrow:.offer.minEscrow}]
-            | sort_by([(.minEscrow | length), .minEscrow])
-            | unique_by(.miner + "|" + .endpoint)
-            | sort_by([(.minEscrow | length), .minEscrow])
-            | .[0] // empty
-          ' "$dir/offers.json") || { echo 'NO_MATCHING_VALID_OFFER_FOR_MODEL_OR_UNREJECTED_MINER; waiting for a current signed offer'; exit 0; }
+          selected=
+          offer_sources=("$FLOP_INDEXER_URL")
+          if [[ "${FLOP_INDEXER_URL%/}" != "https://flop.tensormesh.app" ]]; then
+            offer_sources+=("https://flop.tensormesh.app")
+          fi
+          for offer_indexer in "${offer_sources[@]}"; do
+            echo "PHASE miner-offers:try url=$offer_indexer"
+            if ! curl --fail --silent --show-error --max-time 15 "${offer_indexer%/}/api/session-offers" >"$dir/offers.json"; then
+              echo "MINER_OFFER_FETCH_UNAVAILABLE url=$offer_indexer"
+              continue
+            fi
+            if ! jq -e '.data | type == "array"' "$dir/offers.json" >/dev/null; then
+              echo "MINER_OFFER_SCHEMA_INVALID url=$offer_indexer"
+              continue
+            fi
+            selected=$(jq -cer --arg model "$MODEL" --arg payer "$payer" --argjson rejected "$rejected" '
+              [.data[]
+               | select(.model_slug == $model)
+               | select(.offer.miner | type == "string" and test("^[1-9A-HJ-NP-Za-km-z]{47,49}$") and . != $payer)
+               | select(.offer.miner as $miner | ($rejected | index($miner)) == null)
+               | select(.endpoint | type == "string" and test("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^[:space:]]*)?$"))
+               | select(.offer.minEscrow | type == "string" and test("^[1-9][0-9]{0,29}$"))
+               | {miner:.offer.miner, endpoint, minEscrow:.offer.minEscrow}]
+              | sort_by([(.minEscrow | length), .minEscrow])
+              | unique_by(.miner + "|" + .endpoint)
+              | sort_by([(.minEscrow | length), .minEscrow])
+              | .[0] // empty
+            ' "$dir/offers.json") || selected=
+            if [[ -n "$selected" ]]; then
+              FLOP_INDEXER_URL="$offer_indexer"
+              break
+            fi
+            echo "NO_MATCHING_VALID_OFFER url=$offer_indexer"
+          done
+          if [[ -z "$selected" ]]; then
+            echo 'NO_MATCHING_VALID_OFFER_FOR_MODEL_OR_UNREJECTED_MINER; no channel opened.'
+            exit 0
+          fi
           MINER=$(jq -er '.miner' <<<"$selected")
           ENDPOINT=$(jq -er '.endpoint' <<<"$selected")
           escrow=$(jq -er '.minEscrow' <<<"$selected")
