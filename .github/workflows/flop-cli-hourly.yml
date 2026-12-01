@@ -235,7 +235,8 @@ jobs:
                 exit 0
               fi
               if [[ "$status" == open || "$status" == pendingack || "$status" == settlementposted ]]; then
-                if RECOVERY_CHANNEL="$channel" FLOP_KEYSTORE_PATH="$dir/signer.json" FLOP_EXPLORER_CHANNEL="$dir/channel.json" node --input-type=module <<'NODE'
+                recovery_rpc=$(jq -r '.attempt.rpc_url // "wss://testnet.flop.network/"' <<<"$state")
+              if RECOVERY_CHANNEL="$channel" RECOVERY_RPC_URL="$recovery_rpc" FLOP_KEYSTORE_PATH="$dir/signer.json" FLOP_EXPLORER_CHANNEL="$dir/channel.json" node --input-type=module <<'NODE'
           import fs from 'node:fs';
           import { pathToFileURL } from 'node:url';
           import { createRequire } from 'node:module';
@@ -247,7 +248,7 @@ jobs:
             const keyring=new Keyring({type:'ed25519'});
             const pair=keyring.addFromJson(JSON.parse(fs.readFileSync(process.env.FLOP_KEYSTORE_PATH,'utf8')));
             pair.decodePkcs8(process.env.FLOP_KEYSTORE_PASSWORD);
-            const client=await sdk.FlopClient.createWithKeypair('wss://testnet.flop.network/',pair,{expectedGenesisHash:'0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800'});
+            const client=await sdk.FlopClient.createWithKeypair(process.env.RECOVERY_RPC_URL,pair,{expectedGenesisHash:'0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800'});
             try {
               const api=client.api, head=await api.rpc.chain.getFinalizedHead(), at=await api.at(head), block=BigInt((await api.rpc.chain.getHeader(head)).number.toString());
               const raw=await at.query.computeChannel.channels(process.env.RECOVERY_CHANNEL);
@@ -591,7 +592,7 @@ jobs:
           state=$(jq --arg id "$id" --arg key "$candidate_key" --arg prompt "$TASK" --arg run "$GITHUB_RUN_ID" --arg miner "$MINER" --arg endpoint "$ENDPOINT" --arg escrow "$amount" '
             .phase = "inference-pending" | .task = $id |
             .task_key = $key | .task_prompt = $prompt |
-            .attempt = {run_id:$run, miner:$miner, endpoint:$endpoint, escrow_flop:$escrow}
+            .attempt = {run_id:$run, miner:$miner, endpoint:$endpoint, escrow_flop:$escrow, rpc_url:$rpc_url}
           ' <<<"$state")
           save
           if ! "${signed[@]}" session run --via offer --miner "$MINER" --endpoint "$ENDPOINT" \
