@@ -59,5 +59,10 @@
     "endpoint": "https://edge-06.f.tensormesh.app",
     "escrow_flop": "0.750000000000000000",
     "rpc_url": "wss://testnet.flop.network/"
+  },
+  "channel": "0x89de93aaba2c18239f371704d8e9faa0f901483c5d6ddf84317a3269e9d57ad7",
+  "diagnostic": {
+    "tx_hint": "0xdfca2629abedf50dfec65a55cd14e277bc765072c1cb6c9d7a0046dc96fb7459",
+    "code": "SETTLEMENT_FINALITY_PENDING"
   }
 }
