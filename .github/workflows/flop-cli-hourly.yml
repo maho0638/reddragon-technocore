@@ -266,29 +266,35 @@ jobs:
             mv "$target.tmp" "$target"
           }
           scan_latest_payer_channel() {
-            local target=$1
-            FLOP_CHANNEL_SCAN_PAYER="$payer" timeout 30s node --input-type=module >"$target.tmp" 2>"$target.err" <<'NODE'
-          import { pathToFileURL } from 'node:url';
-          const sdk=await import(pathToFileURL(process.env.RUNNER_TEMP+'/flop-cli/node_modules/@flop-labs/sdk/dist/index.js'));
-          const api=await sdk.connectFlopApi(sdk.getFlopNetworkProfile('testnet').rpc,undefined,{expectedGenesisHash:'0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800'});
-          try {
-            const head=await api.rpc.chain.getFinalizedHead(), at=await api.at(head);
-            const rows=await at.query.computeChannel.channels.entries();
-            const mine=rows.map(([key,value])=>{const v=value.unwrap();return {channel:key.args[0].toHex(),agent:v.agent.toString(),opened_at:v.openedAt.toString(),state:v.state.type}})
-              .filter(x=>x.agent===process.env.FLOP_CHANNEL_SCAN_PAYER)
-              .sort((a,b)=>BigInt(a.opened_at)<BigInt(b.opened_at)?1:-1);
-            process.stdout.write(JSON.stringify({latest:mine[0]??null}));
-          } finally { await api.disconnect(); }
-          NODE
-            local rc=$?
-            if [[ $rc -ne 0 ]] || ! jq -e 'type=="object" and (.latest==null or (.latest.channel|type=="string"))' "$target.tmp" >/dev/null; then
-              scan_reason=$(sed -n '1p' "$target.err" 2>/dev/null | tr -cd '[:alnum:]_ .:-' | cut -c1-120)
-              [[ -n "$scan_reason" ]] || scan_reason=invalid_response
-              echo "CHANNEL_SCAN_RPC_ERROR reason=$scan_reason"
+            local target=$1 miner rc
+            miner=$(jq -er '.attempt.miner' <<<"$state") || return 1
+            if ! "${cli[@]}" channel list --agent "$payer" --miner "$miner" --include-closed --json >"$target.tmp" 2>"$target.err"; then
+              scan_reason=$(sed -n '1p' "$target.err" | tr -cd '[:alnum:]_ .:-' | cut -c1-120)
+              echo "CHANNEL_LIST_CLI_ERROR reason=${scan_reason:-unavailable}"
               rm -f "$target.tmp"
               return 1
             fi
-            mv "$target.tmp" "$target"
+            jq -c '
+              def rows:
+                if type=="array" then .
+                elif (.channels|type)=="array" then .channels
+                elif (.data|type)=="array" then .data
+                else [] end;
+              {latest:(rows | map({
+                channel:(.channelId // .channel_id // .id // .channel // ""),
+                opened_at:(.openedAt // .opened_at // .createdAt // "0" | tostring),
+                state:(.state // "")
+              }) | map(select(.channel|type=="string" and length>0))
+                 | sort_by(.opened_at|tonumber) | last // null),
+               count:(rows|length)}
+            ' "$target.tmp" >"$target.normalized"
+            if ! jq -e 'type=="object" and (.count|type=="number") and (.latest==null or (.latest.channel|type=="string"))' "$target.normalized" >/dev/null; then
+              echo 'CHANNEL_LIST_SCHEMA_INVALID'
+              rm -f "$target.tmp" "$target.normalized"
+              return 1
+            fi
+            mv "$target.normalized" "$target"
+            rm -f "$target.tmp"
           }
           preopen_rpc_unavailable() {
             state=$(jq '.last_run.outcome="preopen_rpc_unavailable"' <<<"$state")
@@ -354,11 +360,15 @@ jobs:
                   exit 0
                 fi
                 discovered=$(jq -c '.latest // empty' "$dir/recent-channels.json")
+                channel_count=$(jq -er '.count' "$dir/recent-channels.json")
                 if [[ -n "$discovered" ]] && (( $(jq -er '.opened_at' <<<"$discovered") > prior_opened )); then
                   channel=$(jq -er '.channel' <<<"$discovered")
                   state=$(jq --arg channel "$channel" '.channel=$channel' <<<"$state")
                   save
                   echo "CHANNEL_DISCOVERED_FROM_FINALIZED_STATE channel=$channel opened_at=$(jq -r .opened_at <<<"$discovered")"
+                elif [[ -z "$discovered" || "$channel_count" -eq 0 ]]; then
+                  echo "CHANNEL_LIST_EMPTY_NOT_PROOF: no candidate for miner=$(jq -r '.attempt.miner' <<<"$state"); pending state retained."
+                  exit 0
                 else
                   miner=$(jq -er '.attempt.miner' <<<"$state")
                   state=$(jq --arg miner "$miner" '
