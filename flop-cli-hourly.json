@@ -22,9 +22,9 @@
   "settlement_tx": "0x8d763e85385d06fccc39830deaf9310fa346e89d51132ed84f61914d1b010827",
   "nonce": "1796074193322",
   "last_run": {
-    "id": "46754491941",
+    "id": "46754948521",
     "event": "push",
-    "started_at": "2026-12-01T21:57:45Z"
+    "started_at": "2026-12-01T22:00:12Z"
   },
   "retry_at": 1796162270,
   "hourly_lock": {
