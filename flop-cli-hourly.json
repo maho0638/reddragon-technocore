@@ -28,8 +28,8 @@
   },
   "retry_at": 1796161591,
   "hourly_lock": {
-    "hour": "2026-12-01T20",
-    "run_id": "46752456222"
+    "hour": "2026-12-01T21",
+    "run_id": "46752959737"
   },
   "retry_task": {
     "key": "doc:send-to-specific-miner:ffdd26cf0cadcdfc9b1ce87bda5d7a71e8c2c7b3922668bc8ae1516f038789cb",
