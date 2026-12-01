@@ -41,5 +41,9 @@
       "5GdiJAZLRpB4Ps3N8XsXCALwLgyrsSb5beV9xuZQsKevZmA3"
     ]
   },
-  "free_balance_base_units": "1292766970250469285"
+  "free_balance_base_units": "1292766970250469285",
+  "cadence_lock": {
+    "bucket": "2026-12-01T21:50",
+    "run_id": "46753921161"
+  }
 }
