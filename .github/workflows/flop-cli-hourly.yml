@@ -266,30 +266,35 @@ jobs:
             mv "$target.tmp" "$target"
           }
           scan_latest_payer_channel() {
-            local target=$1 miner rc
+            local target=$1 miner rc source
             miner=$(jq -er '.attempt.miner' <<<"$state") || return 1
-            if ! "${cli[@]}" channel list --agent "$payer" --miner "$miner" --include-closed --json >"$target.tmp" 2>"$target.err"; then
-              scan_reason=$(sed -n '1p' "$target.err" | tr -cd '[:alnum:]_ .:-' | cut -c1-120)
-              echo "CHANNEL_LIST_CLI_ERROR reason=${scan_reason:-unavailable}"
-              rm -f "$target.tmp"
-              return 1
+            source=cli
+            if ! timeout 35s "${cli[@]}" channel list --agent "$payer" --miner "$miner" --include-closed --json >"$target.tmp" 2>"$target.err"; then
+              source=flopscan
+              if ! curl --fail --silent --show-error --max-time 15 --get "https://testnet.flopscan.io/api/compute-channels" \
+                --data-urlencode "agent=$payer" --data-urlencode 'limit=100' >"$target.tmp"; then
+                scan_reason=$(sed -n '1p' "$target.err" | tr -cd '[:alnum:]_ .:-' | cut -c1-100)
+                echo "CHANNEL_LIST_UNAVAILABLE cli=${scan_reason:-rpc_error} indexer=unavailable"
+                rm -f "$target.tmp"
+                return 1
+              fi
             fi
-            jq -c '
+            if ! jq -cer --arg payer "$payer" --arg miner "$miner" --arg source "$source" '
               def rows:
                 if type=="array" then .
                 elif (.channels|type)=="array" then .channels
                 elif (.data|type)=="array" then .data
+                elif (.data.channels|type)=="array" then .data.channels
                 else [] end;
-              {latest:(rows | map({
-                channel:(.channelId // .channel_id // .id // .channel // ""),
-                opened_at:(.openedAt // .opened_at // .createdAt // "0" | tostring),
-                state:(.state // "")
-              }) | map(select(.channel|type=="string" and length>0))
-                 | sort_by(.opened_at|tonumber) | last // null),
-               count:(rows|length)}
-            ' "$target.tmp" >"$target.normalized"
-            if ! jq -e 'type=="object" and (.count|type=="number") and (.latest==null or (.latest.channel|type=="string"))' "$target.normalized" >/dev/null; then
-              echo 'CHANNEL_LIST_SCHEMA_INVALID'
+              (rows | map(select((.agent // .payer // $payer)==$payer and (.miner // $miner)==$miner))
+                | map({channel:(.channelId // .channel_id // .id // .channel // ""),
+                       opened_at:(.openedAt // .opened_at // .openedBlock // .opened_block // "0" | tostring),
+                       state:(.state // .status // "")})
+                | map(select(.channel|type=="string" and length>0))
+                | sort_by((.opened_at|tonumber)) | last // null) as $latest
+              | {latest:$latest,count:(rows|length),source:$source}
+            ' "$target.tmp" >"$target.normalized"; then
+              echo "CHANNEL_LIST_SCHEMA_INVALID source=$source"
               rm -f "$target.tmp" "$target.normalized"
               return 1
             fi
