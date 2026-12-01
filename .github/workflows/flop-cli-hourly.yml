@@ -598,6 +598,7 @@ jobs:
             if(confirm.pagination.total!==total || JSON.stringify(confirm.data.map(x=>x.channelId))!==JSON.stringify(first.data.map(x=>x.channelId)))
               throw new Error('explorer_head_changed_during_scan');
             const sdk=await import(pathToFileURL(process.env.RUNNER_TEMP+'/flop-cli/node_modules/@flop-labs/sdk/dist/index.js'));
+            await sdk.computeChannel.ready();
             const profile=sdk.getFlopNetworkProfile('testnet');
             const api=await sdk.connectFlopApi(process.env.FLOP_RPC_URL,undefined,{expectedGenesisHash:profile.expectedGenesisHash});
             try {
