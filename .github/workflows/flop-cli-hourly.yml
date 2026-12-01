@@ -1,7 +1,7 @@
 name: FLOP CLI Testnet hourly
 on:
   schedule:
-    - cron: '17 * * * *'
+    - cron: '47 * * * *'
   workflow_dispatch:
 permissions: {}
 concurrency:
