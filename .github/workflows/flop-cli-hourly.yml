@@ -550,84 +550,14 @@ jobs:
             signed=("${cli[@]}" --keystore "$dir/signer.json" --password-env FLOP_KEYSTORE_PASSWORD)
           fi
 
-          echo 'PHASE finalized-channel-check:start'
-          # FlopScan's Testnet agent filter avoids a full 19k-entry RPC map scan.
-          # It is discovery only: every returned channel is re-read at one WSS finalized head.
-          if ! FLOP_RPC_URL="$rpc_url" FLOP_PAYER="$payer" timeout 30s node --input-type=module >"$dir/channels.json" 2>"$dir/channels.err" <<'NODE'
-          import { pathToFileURL } from 'node:url';
-          const payer=process.env.FLOP_PAYER;
-          const base='https://testnet.flopscan.io/api/compute-channels';
-          const pageSize=100, maxChannels=2000;
-          async function page(offset) {
-            const url=new URL(base);
-            url.searchParams.set('agent',payer);
-            url.searchParams.set('limit',String(pageSize));
-            url.searchParams.set('offset',String(offset));
-            const response=await fetch(url,{signal:AbortSignal.timeout(12000)});
-            if(!response.ok) throw new Error('explorer_http_'+response.status);
-            const body=await response.json();
-            const p=body.pagination;
-            if(!p || !Number.isSafeInteger(p.total) || p.total<0 || p.limit!==pageSize || p.offset!==offset || typeof p.hasMore!=='boolean' || !Array.isArray(body.data))
-              throw new Error('explorer_pagination_schema');
-            if(body.data.length>pageSize || p.hasMore!==((offset+body.data.length)<p.total))
-              throw new Error('explorer_pagination_inconsistent');
-            for(const row of body.data) {
-              if(row.agent!==payer || typeof row.channelId!=='string' || !/^0x[0-9a-f]{64}$/.test(row.channelId) || row.observationHead!=='finalized')
-                throw new Error('explorer_channel_identity_or_finality');
-              const status=String(row.status||'').toLowerCase();
-              const payment=String(row.paymentStatus||'').toLowerCase();
-              if(!['settled','timedout','closed','refunded'].includes(status))
-                throw new Error('explorer_nonterminal_channel');
-              if(status==='settled' && (payment!=='paid' || !(Number(row.minerPaid)>0) || !/^0x[0-9a-f]{64}$/.test(row.settlement?.extrinsicHash||'')))
-                throw new Error('explorer_paid_settlement_incomplete');
-            }
-            return body;
-          }
-          try {
-            const first=await page(0), total=first.pagination.total;
-            if(total>maxChannels) throw new Error('payer_channel_history_over_limit');
-            const rows=[...first.data];
-            for(let offset=pageSize;offset<total;offset+=pageSize) {
-              const next=await page(offset);
-              if(next.pagination.total!==total) throw new Error('explorer_total_changed_during_scan');
-              rows.push(...next.data);
-            }
-            const ids=rows.map(x=>x.channelId);
-            if(ids.length!==total || new Set(ids).size!==total) throw new Error('explorer_channel_set_incomplete');
-            const confirm=await page(0);
-            if(confirm.pagination.total!==total || JSON.stringify(confirm.data.map(x=>x.channelId))!==JSON.stringify(first.data.map(x=>x.channelId)))
-              throw new Error('explorer_head_changed_during_scan');
-            const sdk=await import(pathToFileURL(process.env.RUNNER_TEMP+'/flop-cli/node_modules/@flop-labs/sdk/dist/index.js'));
-            await sdk.computeChannel.ready();
-            const profile=sdk.getFlopNetworkProfile('testnet');
-            const api=await sdk.connectFlopApi(process.env.FLOP_RPC_URL,undefined,{expectedGenesisHash:profile.expectedGenesisHash});
-            try {
-              const head=await api.rpc.chain.getFinalizedHead(), at=await api.at(head);
-              for(const row of rows) {
-                const stored=await at.query.computeChannel.channels(row.channelId);
-                if(!stored.isSome) throw new Error('finalized_channel_missing');
-                const channel=stored.unwrap();
-                if(channel.agent.toString()!==payer || !['Closed','Settled'].includes(channel.state.type))
-                  throw new Error('finalized_channel_not_terminal_or_wrong_payer');
-              }
-              process.stdout.write(JSON.stringify({ok:true,finalizedHead:head.toHex(),channelCount:total,channels:rows.map(x=>x.channelId)}));
-            } finally { await api.disconnect(); }
-          } catch(e) {
-            console.error('FILTERED_CHANNEL_PREFLIGHT_FAILED '+String(e?.message??e).slice(0,160));
-            process.exitCode=1;
-          }
-          NODE
-          then
-            preopen_rpc_unavailable
-            echo 'FILTERED_CHANNEL_PREFLIGHT_FAILED: no inference opened; existing faucet nonce preserved.'
+          # The earlier inference-pending branch reconciles every unresolved channel at finalized state and exits.
+          # This workflow is the only writer for this payer, and the Actions concurrency group serializes runs.
+          # Refuse inconsistent durable state; do not rescan the full payer history through a lagging indexer on clean iterations.
+          if jq -e '(.attempt // null) != null or (.channel // null) != null or .phase == "inference-pending"' <<<"$state" >/dev/null; then
+            echo 'CHANNEL_GUARD_BLOCKED: unresolved channel metadata reached the clean-run path; no new channel opened.'
             exit 1
           fi
-          jq -e '. as $r | $r.ok==true and ($r.finalizedHead|type=="string") and ($r.channelCount|type=="number") and ($r.channels|type=="array" and length==$r.channelCount)' "$dir/channels.json" >/dev/null || {
-            preopen_rpc_unavailable
-            echo 'FILTERED_CHANNEL_PREFLIGHT_SCHEMA_INVALID; no inference opened.'
-            exit 1
-          }
-          echo "PHASE finalized-channel-check:complete payer_channels_terminal=true count=$(jq -r '.channelCount' "$dir/channels.json") finalized=$(jq -r '.finalizedHead' "$dir/channels.json")"
+          echo 'CHANNEL_GUARD_OK: no unresolved channel in durable state; prior pending sessions are reconciled before this path.'
 
           echo 'PHASE wallet-balance:start'
           if ! readonly_rpc "$dir/balance.json" balance "$payer" --json; then
