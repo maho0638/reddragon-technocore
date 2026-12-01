@@ -126,6 +126,10 @@ jobs:
           print(json.dumps({'wait':3600 if seconds is None else seconds,'action':action}))
           PYFAUCET
           }
+          run_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          state=$(jq --arg id "$GITHUB_RUN_ID" --arg event "$GITHUB_EVENT_NAME" --arg at "$run_started_at" \
+            '.last_run={id:$id,event:$event,started_at:$at}' <<<"$state")
+          save
           phase=$(jq -er '.phase' <<<"$state")
           case "$phase" in
             inference-pending)
