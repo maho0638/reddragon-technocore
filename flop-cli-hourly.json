@@ -46,5 +46,7 @@
   "cadence_lock": {
     "bucket": "2026-12-01T22:10",
     "run_id": "46757540485"
-  }
+  },
+  "voucher_balance_base_units": "8500000000000000000",
+  "voucher_balance_block": "552180"
 }
