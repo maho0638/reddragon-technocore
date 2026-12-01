@@ -163,6 +163,41 @@ jobs:
             echo 'RPC_READ_FAILED; no retry on the same endpoint.' >&2
             return 1
           }
+          voucher_snapshot() {
+            local target=$1
+            if ! timeout 35s node --input-type=module >"$target.tmp" 2>"$target.err" <<'NODE'
+          import { pathToFileURL } from 'node:url';
+          const sdk=await import(pathToFileURL(process.env.RUNNER_TEMP+'/flop-cli/node_modules/@flop-labs/sdk/dist/index.js'));
+          const expected='0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
+          const asset='0x9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f44f7f076ee';
+          const profile=sdk.getFlopNetworkProfile('testnet');
+          if(profile.expectedGenesisHash!==expected) throw new Error('voucher_network_identity_mismatch');
+          const api=await sdk.connectFlopApi(profile.rpc,undefined,{expectedGenesisHash:expected});
+          try {
+            const head=await api.rpc.chain.getFinalizedHead();
+            const at=await api.at(head);
+            const raw=await at.query.assets.account(asset,process.env.FLOP_VOUCHER_ACCOUNT);
+            const balance=raw.isSome ? raw.unwrap().balance.toString() : '0';
+            const block=(await api.rpc.chain.getHeader(head)).number.toString();
+            process.stdout.write(JSON.stringify({balance_base_units:balance,block}));
+          } finally { await api.disconnect(); }
+          NODE
+            then
+              rm -f "$target.tmp"
+              return 1
+            fi
+            if ! jq -e '(.balance_base_units|type=="string" and test("^[0-9]+$")) and (.block|type=="string" and test("^[0-9]+$"))' "$target.tmp" >/dev/null; then
+              rm -f "$target.tmp"
+              return 1
+            fi
+            mv "$target.tmp" "$target"
+          }
+          voucher_delta() {
+            python3 - "$1" "$2" <<'PYDELTA'
+          import sys
+          print(int(sys.argv[2])-int(sys.argv[1]))
+          PYDELTA
+          }
           preopen_rpc_unavailable() {
             state=$(jq '.last_run.outcome="preopen_rpc_unavailable"' <<<"$state")
             save
@@ -190,6 +225,31 @@ jobs:
             save
           fi
           case "$phase" in
+            voucher-pending)
+              before=$(jq -er '.voucher_pending.before_base_units' <<<"$state")
+              pending_tx=$(jq -er '.voucher_pending.tx' <<<"$state")
+              pending_channel=$(jq -er '.voucher_pending.channel' <<<"$state")
+              if ! voucher_snapshot "$dir/voucher-after.json"; then
+                echo 'VOUCHER_WAIT: finalized Agent asset balance read unavailable; settled payment retained.'
+                exit 0
+              fi
+              after=$(jq -er '.balance_base_units' "$dir/voucher-after.json")
+              block=$(jq -er '.block' "$dir/voucher-after.json")
+              delta=$(voucher_delta "$before" "$after")
+              if [[ "$delta" =~ ^[1-9][0-9]*$ ]]; then
+                nonce=$(jq -r '.nonce // empty' <<<"$state")
+                if [[ -z "$nonce" ]]; then nonce=$(date +%s%3N); fi
+                state=$(jq --arg tx "$pending_tx" --arg channel "$pending_channel" --arg before "$before" --arg after "$after" --arg delta "$delta" --arg block "$block" --arg nonce "$nonce" '
+                  .phase="faucet" | .nonce=$nonce | .settlement_tx=$tx | .voucher_balance_base_units=$after | .voucher_balance_block=$block |
+                  .voucher_verified={tx:$tx,channel:$channel,before_base_units:$before,after_base_units:$after,delta_base_units:$delta,finalized_block:$block} |
+                  .tasks += [.voucher_pending.task] | del(.voucher_pending)
+                ' <<<"$state")
+                save
+                echo "VOUCHER_CONFIRMED tx=$pending_tx channel=$pending_channel delta_base_units=$delta block=$block"
+                exit 0
+              fi
+              echo "VOUCHER_WAIT: no Agent asset increase yet tx=$pending_tx; before=$before after=$after block=$block."
+              exit 0 ;;
             inference-pending)
               channel=$(jq -er '.channel // .diagnostic.channel // empty' <<<"$state") || channel=
               tx_hint=$(jq -er '.diagnostic.tx_hint // empty' <<<"$state") || tx_hint=
@@ -223,11 +283,34 @@ jobs:
               payment=$(jq -er '.paymentStatus | ascii_downcase' "$dir/channel.json")
               if [[ "$status" == settled && "$payment" == paid ]] && jq -e '((.minerPaid // "0")|tonumber)>0 and ((.aggregateGn // "0")|tonumber)>0 and (.settlementTx // .settlement_tx | type == "string" and test("^0x[a-f0-9]{64}$"))' "$dir/channel.json" >/dev/null; then
                 tx=$(jq -er '.settlementTx // .settlement_tx' "$dir/channel.json")
+                before=$(jq -er '.voucher_balance_base_units' <<<"$state")
+                if ! voucher_snapshot "$dir/voucher-after.json"; then
+                  echo "PAID_VOUCHER_READ_PENDING tx=$tx channel=$channel; retaining reconciliation state."
+                  exit 0
+                fi
+                after=$(jq -er '.balance_base_units' "$dir/voucher-after.json")
+                voucher_block=$(jq -er '.block' "$dir/voucher-after.json")
+                delta=$(voucher_delta "$before" "$after")
                 nonce=$(jq -r '.nonce // empty' <<<"$state")
                 if [[ -z "$nonce" ]]; then nonce=$(date +%s%3N); fi
-                state=$(jq --arg tx "$tx" --arg nonce "$nonce" '.tasks += [.task] | .phase="faucet" | .settlement_tx=$tx | .nonce=$nonce | .reconciliations=((.reconciliations // []) + [{task:.task,outcome:"finalized_paid",channel:.channel,tx:$tx}]) | del(.task,.task_prompt,.task_key,.channel,.diagnostic,.attempt,.retry_task)' <<<"$state")
-                save
-                echo "RECONCILIATION_CONFIRMED_PAID tx=$tx"
+                if [[ "$delta" =~ ^[1-9][0-9]*$ ]]; then
+                  state=$(jq --arg tx "$tx" --arg nonce "$nonce" --arg channel "$channel" --arg before "$before" --arg after "$after" --arg delta "$delta" --arg block "$voucher_block" '
+                    .tasks += [.task] | .phase="faucet" | .settlement_tx=$tx | .nonce=$nonce | .voucher_balance_base_units=$after | .voucher_balance_block=$block |
+                    .voucher_verified={tx:$tx,channel:$channel,before_base_units:$before,after_base_units:$after,delta_base_units:$delta,finalized_block:$block} |
+                    .reconciliations=((.reconciliations // []) + [{task:.task,outcome:"finalized_paid_and_voucher_verified",channel:$channel,tx:$tx,voucher_delta_base_units:$delta}]) |
+                    del(.task,.task_prompt,.task_key,.channel,.diagnostic,.attempt,.retry_task)
+                  ' <<<"$state")
+                  save
+                  echo "RECONCILIATION_PAID_AND_VOUCHER_VERIFIED tx=$tx delta_base_units=$delta block=$voucher_block"
+                else
+                  state=$(jq --arg tx "$tx" --arg channel "$channel" --arg task "$(jq -r '.task' <<<"$state")" --arg before "$before" '
+                    .phase="voucher-pending" | .voucher_pending={tx:$tx,channel:$channel,task:$task,before_base_units:$before} |
+                    .reconciliations=((.reconciliations // []) + [{task:$task,outcome:"finalized_paid_voucher_pending",channel:$channel,tx:$tx}]) |
+                    del(.task,.task_prompt,.task_key,.channel,.diagnostic,.attempt,.retry_task)
+                  ' <<<"$state")
+                  save
+                  echo "PAID_VOUCHER_PENDING tx=$tx channel=$channel before=$before after=$after block=$voucher_block"
+                fi
                 exit 0
               fi
               if [[ "$payment" == refunded ]] && jq -e '((.refunded // .refundedAmount // "0")|tonumber)>0 and (.refundTx // .refund_tx | type == "string" and test("^0x[a-f0-9]{64}$"))' "$dir/channel.json" >/dev/null; then
@@ -598,6 +681,17 @@ jobs:
             echo 'WALLET_BALANCE_SCHEMA_INVALID; refusing to open a channel'
             exit 1
           fi
+          if [[ -z "$(jq -r '.voucher_balance_base_units // empty' <<<"$state")" ]]; then
+            if ! voucher_snapshot "$dir/voucher-before.json"; then
+              echo 'VOUCHER_BASELINE_UNAVAILABLE: finalized Agent asset read failed; no channel opened.'
+              exit 0
+            fi
+            voucher_before=$(jq -er '.balance_base_units' "$dir/voucher-before.json")
+            voucher_block=$(jq -er '.block' "$dir/voucher-before.json")
+            state=$(jq --arg balance "$voucher_before" --arg block "$voucher_block" '.voucher_balance_base_units=$balance | .voucher_balance_block=$block' <<<"$state")
+            save
+            echo "VOUCHER_BASELINE_CAPTURED balance_base_units=$voucher_before block=$voucher_block"
+          fi
           free_raw=$(jq -er '.free | tostring' "$dir/balance.json")
           state=$(jq --arg free "$free_raw" '.free_balance_base_units=$free' <<<"$state")
           save
@@ -612,6 +706,7 @@ jobs:
             exit 0
           fi
           echo "PHASE wallet-balance:complete free_base_units=$free_raw escrow_base_units=$escrow"
+          voucher_before=$(jq -er '.voucher_balance_base_units' <<<"$state")
 
           echo 'PHASE miner-endpoint-preflight:start'
           if ! FLOP_MINER="$MINER" FLOP_ENDPOINT="$ENDPOINT" FLOP_MODEL="$MODEL" \
@@ -759,13 +854,38 @@ jobs:
             echo 'SETTLEMENT_FINALITY_PENDING: finalized paid channel not proven; task remains pending.'
             exit 0
           fi
+          voucher_before=$(jq -er '.voucher_balance_base_units' <<<"$state")
+          if ! voucher_snapshot "$dir/voucher-after.json"; then
+            state=$(jq --arg channel "$channel" --arg tx "$tx" --arg id "$id" --arg before "$voucher_before" '
+              .phase="voucher-pending" | .voucher_pending={tx:$tx,channel:$channel,task:$id,before_base_units:$before} |
+              del(.task,.task_key,.task_prompt,.channel,.attempt,.diagnostic,.retry_task)
+            ' <<<"$state")
+            save
+            echo "FINALIZED_PAID_VOUCHER_READ_PENDING tx=$tx channel=$channel"
+            exit 0
+          fi
+          voucher_after=$(jq -er '.balance_base_units' "$dir/voucher-after.json")
+          voucher_block=$(jq -er '.block' "$dir/voucher-after.json")
+          voucher_increase=$(voucher_delta "$voucher_before" "$voucher_after")
+          if [[ ! "$voucher_increase" =~ ^[1-9][0-9]*$ ]]; then
+            state=$(jq --arg channel "$channel" --arg tx "$tx" --arg id "$id" --arg before "$voucher_before" '
+              .tasks += [$id] | .phase="voucher-pending" | .voucher_pending={tx:$tx,channel:$channel,task:$id,before_base_units:$before} |
+              del(.task,.task_key,.task_prompt,.channel,.attempt,.diagnostic,.retry_task)
+            ' <<<"$state")
+            save
+            echo "FINALIZED_PAID_VOUCHER_PENDING tx=$tx channel=$channel before=$voucher_before after=$voucher_after block=$voucher_block"
+            exit 0
+          fi
           nonce=$(jq -r '.nonce // empty' <<<"$state")
           if [[ -z "$nonce" ]]; then nonce=$(date +%s%3N); fi
-          state=$(jq --arg id "$id" --arg tx "$tx" --arg nonce "$nonce" '
-            .tasks += [$id] | .phase = "faucet" | .settlement_tx = $tx | .nonce = $nonce | del(.task,.task_key,.task_prompt,.channel,.attempt,.diagnostic,.retry_task)
+          state=$(jq --arg id "$id" --arg tx "$tx" --arg nonce "$nonce" --arg channel "$channel" --arg before "$voucher_before" --arg after "$voucher_after" --arg delta "$voucher_increase" --arg block "$voucher_block" '
+            .tasks += [$id] | .phase = "faucet" | .settlement_tx = $tx | .nonce = $nonce |
+            .voucher_balance_base_units=$after | .voucher_balance_block=$block |
+            .voucher_verified={tx:$tx,channel:$channel,before_base_units:$before,after_base_units:$after,delta_base_units:$delta,finalized_block:$block} |
+            del(.task,.task_key,.task_prompt,.channel,.attempt,.diagnostic,.retry_task)
           ' <<<"$state")
           save
-          echo "FINALIZED_PAID_CHANNEL_VERIFIED tx=$tx channel=$channel"
+          echo "FINALIZED_PAID_CHANNEL_AND_VOUCHER_VERIFIED tx=$tx channel=$channel delta_base_units=$voucher_increase block=$voucher_block"
           if [[ "$release_note" == true ]]; then
             {
               printf '## FLOP operations summary\n\n<pre>\n'
