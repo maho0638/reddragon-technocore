@@ -1,5 +1,5 @@
 {
-  "phase": "faucet",
+  "phase": "idle",
   "tasks": [
     "247e1898bd45eb095b9e01f895fb3467d869cfa552a12a34c28a3c2bc92c9397",
     "6e609bc4a8ff6a122c3ae9ed06f2f53a578246962efcdac759ec6f9529e4fbca"
@@ -24,7 +24,8 @@
   "last_run": {
     "id": "46753921161",
     "event": "push",
-    "started_at": "2026-12-01T21:54:30Z"
+    "started_at": "2026-12-01T21:54:30Z",
+    "outcome": "miner_endpoint_proof_unavailable"
   },
   "retry_at": 1796162073,
   "hourly_lock": {
@@ -38,7 +39,8 @@
     "exclude_miners": [
       "5CD2biTNt2kaPhmg3YSf3rgq4b8Ma9P7RUBrHTafMzKi2NWq",
       "5CJYbp8DC2MBFX1FWNR9x3GnJGDeQ1Jx9Ej4jgT2dj9pCeZp",
-      "5GdiJAZLRpB4Ps3N8XsXCALwLgyrsSb5beV9xuZQsKevZmA3"
+      "5GdiJAZLRpB4Ps3N8XsXCALwLgyrsSb5beV9xuZQsKevZmA3",
+      "5HMbjAZ1VDC9DHFr4oySYGT2Kvg8rrSAkeawvh29X65vD3wZ"
     ]
   },
   "free_balance_base_units": "1292766970250469285",
