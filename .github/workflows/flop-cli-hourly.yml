@@ -320,7 +320,7 @@ jobs:
               voucher_before=$(jq -er '.voucher_balance_base_units // "0"' <<<"$state")
               if [[ -n "$channel" && "$tx_hint" =~ ^0x[a-f0-9]{64}$ ]] && direct_settlement_snapshot "$dir/direct-settlement.json" "$channel" "$tx_hint" "$voucher_before"; then
                 echo "DIRECT_RECONCILIATION_SNAPSHOT $(jq -c '{finalized_head,found,blocks_checked,block_read_failures,block,tx,extrinsic_index,has_success,settled_event,channel,payer,channel_state,chain_channel,chain_channel_state,chain_payer,balance_base_units,voucher_delta_base_units,verified,events}' "$dir/direct-settlement.json")"
-                if jq -e --arg payer "$payer" '((.chain_channel_state|ascii_downcase)=="settled") and .chain_payer==$payer and ((.voucher_delta_base_units|tonumber)>0)' "$dir/direct-settlement.json" >/dev/null && \
+                if jq -e --arg payer "$payer" '((.chain_channel_state|ascii_downcase)=="closed" or (.chain_channel_state|ascii_downcase)=="settled") and .chain_payer==$payer and ((.voucher_delta_base_units|tonumber)>0)' "$dir/direct-settlement.json" >/dev/null && \
                    jq -e '(.observationHead=="finalized") and ((.status|ascii_downcase)=="settled") and ((.paymentStatus|ascii_downcase)=="paid") and ((.minerPaid // "0")|tonumber)>0 and ((.aggregateGn // "0")|tonumber)>0' "$dir/channel.json" >/dev/null; then
                   delta=$(jq -er '.voucher_delta_base_units' "$dir/direct-settlement.json")
                   after=$(jq -er '.balance_base_units' "$dir/direct-settlement.json")
