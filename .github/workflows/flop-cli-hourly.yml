@@ -590,6 +590,7 @@ jobs:
           fi
           offer_sources+=("$FLOP_INDEXER_URL")
           if [[ -n "$community_pick" ]]; then offer_sources+=("$community_indexer"); fi
+          catalog_models=$(jq -c '[.data[] | select(.["x-flop"].model_hash | type=="string" and test("^(0x)?[0-9a-fA-F]{64}$")) | {id,modelHash:.["x-flop"].model_hash}]' "$dir/model-catalog.json")
           for offer_indexer in "${offer_sources[@]}"; do
             echo "PHASE miner-offers:try url=$offer_indexer"
             if [[ "$offer_indexer" == "https://mailbox.testnet.flop.network" ]]; then
@@ -606,13 +607,16 @@ jobs:
               echo "MINER_OFFER_SCHEMA_INVALID url=$offer_indexer"
               continue
             fi
-            selected=$(jq -cer --arg model "$MODEL" --arg model_hash "$model_hash" --arg payer "$payer" --arg offer_indexer "$offer_indexer" --arg cached_balance "$cached_balance" --argjson rejected "$rejected" --argjson pick "${community_pick:-null}" --argjson tensor_pick "${tensor_pick:-null}" '
+            selected=$(jq -cer --arg preferred_model "$MODEL" --arg payer "$payer" --arg offer_indexer "$offer_indexer" --arg cached_balance "$cached_balance" --argjson catalog_models "$catalog_models" --argjson rejected "$rejected" --argjson pick "${community_pick:-null}" --argjson tensor_pick "${tensor_pick:-null}" '
               [.data[]
-               | select((.model_slug == $model) or ((((.offer.modelHash // .offer.model_hash // "") | tostring | sub("^0x";"") | ascii_downcase) == ($model_hash | sub("^0x";"") | ascii_downcase))))
+               | (.offer.modelHash // .offer.model_hash // "") as $offer_hash
+               | ([$catalog_models[] | select((.modelHash|sub("^0x";"")|ascii_downcase)==($offer_hash|tostring|sub("^0x";"")|ascii_downcase))] | .[0].id // .model_slug // "") as $offer_model
+               | select($offer_model | type=="string" and length>0)
+               | select(($catalog_models | any(.id==$offer_model)))
                | (if $offer_indexer == "https://live.138-201-203-184.sslip.io" and $pick != null then
-                    select(.offer.miner == ($pick | .miner) and .endpoint == ($pick | .endpoint))
+                    select(.offer.miner == ($pick | .miner) and .endpoint == ($pick | .endpoint) and $offer_model == ($pick | .model))
                   elif $offer_indexer == "https://flop.tensormesh.app" and $tensor_pick != null then
-                    select(.offer.miner == ($tensor_pick | .miner) and .endpoint == ($tensor_pick | .endpoint))
+                    select(.offer.miner == ($tensor_pick | .miner) and .endpoint == ($tensor_pick | .endpoint) and $offer_model == ($tensor_pick | .model))
                   else . end)
                | select(.offer.miner | type == "string" and test("^[1-9A-HJ-NP-Za-km-z]{47,49}$") and . != $payer)
                | select(.offer.miner as $miner | ($rejected | index($miner)) == null)
@@ -622,12 +626,12 @@ jobs:
                | select((.offer.modelHash // .offer.model_hash) | type == "string" and test("^(0x)?[0-9a-f]{64}$"))
                | select(.offer.precision | type == "number" and . >= 0 and . <= 5)
                | select((.offer.enclaveKey // .offer.enclave_key) | type == "string" and test("^(0x)?[0-9a-f]{64}$"))
-               | {miner:.offer.miner, endpoint, minEscrow:.offer.minEscrow,
+               | {miner:.offer.miner, endpoint, model:$offer_model, minEscrow:.offer.minEscrow,
                   modelHash:(.offer.modelHash // .offer.model_hash), precision:.offer.precision,
                   enclaveKey:(.offer.enclaveKey // .offer.enclave_key)}]
-              | sort_by([(.minEscrow | length), .minEscrow])
-              | unique_by(.miner + "|" + .endpoint)
-              | sort_by([(.minEscrow | length), .minEscrow])
+              | sort_by([(.minEscrow | length), .minEscrow, (if .model==$preferred_model then 0 else 1 end)])
+              | unique_by(.miner + "|" + .endpoint + "|" + .model)
+              | sort_by([(.minEscrow | length), .minEscrow, (if .model==$preferred_model then 0 else 1 end)])
               | .[0] // empty
             ' "$dir/offers.json") || selected=
             if [[ -n "$selected" ]]; then
@@ -640,6 +644,8 @@ jobs:
             echo 'NO_MATCHING_VALID_OFFER_FOR_MODEL_OR_UNREJECTED_MINER; no channel opened.'
             exit 0
           fi
+          MODEL=$(jq -er '.model' <<<"$selected")
+          model_hash=$(jq -er --arg model "$MODEL" '.data[] | select(.id==$model) | .["x-flop"].model_hash' "$dir/model-catalog.json")
           MINER=$(jq -er '.miner' <<<"$selected")
           ENDPOINT=$(jq -er '.endpoint' <<<"$selected")
           escrow=$(jq -er '.minEscrow' <<<"$selected")
