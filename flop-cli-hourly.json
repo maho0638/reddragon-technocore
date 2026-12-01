@@ -73,5 +73,11 @@
     "endpoint": "https://flop.coolfun.site",
     "escrow_flop": "0.000000020000000001",
     "rpc_url": "wss://testnet.flop.network/"
+  },
+  "channel": "",
+  "diagnostic": {
+    "channel": "",
+    "tx_hint": "",
+    "code": "CLI_FAILURE_UNCLASSIFIED"
   }
 }
