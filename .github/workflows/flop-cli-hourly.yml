@@ -11,6 +11,7 @@ on:
       - RedDragon Technocore Agent
       - RedDragon Technocore Agent Backup
     types: [completed]
+  workflow_dispatch:
 permissions: {}
 concurrency:
   group: reddragon-flop-testnet-payer
@@ -23,6 +24,7 @@ jobs:
       github.run_attempt == '1' &&
       (
         github.event_name == 'schedule' ||
+        (github.event_name == 'workflow_dispatch' && github.actor == 'maho0638') ||
         (github.event_name == 'push' && github.actor == 'maho0638') ||
         (
           github.event_name == 'workflow_run' &&
