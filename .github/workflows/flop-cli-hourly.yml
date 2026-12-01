@@ -1,7 +1,7 @@
 name: FLOP CLI Testnet hourly
 on:
   schedule:
-    - cron: '23 * * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
 permissions: {}
 concurrency:
@@ -57,9 +57,9 @@ jobs:
             jq -e --arg payer "$payer" '.address == $payer and .encrypted and (.encoding.content | index("ed25519") != null)' >/dev/null
 
           state='{"phase":"idle","tasks":[]}'
-          sha=
+          state_blob_sha=
           if gh api --method GET "$path" -f ref="$branch" >"$dir/state.json" 2>"$dir/github.err"; then
-            sha=$(jq -er '.sha | select(test("^[a-f0-9]{40}$"))' "$dir/state.json")
+            state_blob_sha=$(jq -er '.sha | select(test("^[a-f0-9]{40}$"))' "$dir/state.json")
             state=$(jq -er '.content' "$dir/state.json" | base64 --decode)
           elif ! grep -q 'HTTP 404' "$dir/github.err"; then
             echo 'FLOP state read failed.'
@@ -69,9 +69,9 @@ jobs:
             local content
             content=$(printf '%s' "$state" | base64 -w0)
             local args=(-f "branch=$branch" -f "message=Record FLOP CLI Testnet state" -f "content=$content")
-            if [[ -n "$sha" ]]; then args+=(-f "sha=$sha"); fi
-            sha=$(gh api --method PUT "$path" "${args[@]}" --jq .content.sha)
-            [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+            if [[ -n "$state_blob_sha" ]]; then args+=(-f "sha=$state_blob_sha"); fi
+            state_blob_sha=$(gh api --method PUT "$path" "${args[@]}" --jq .content.sha)
+            [[ "$state_blob_sha" =~ ^[a-f0-9]{40}$ ]]
           }
           phase=$(jq -er '.phase' <<<"$state")
           case "$phase" in
@@ -108,7 +108,8 @@ jobs:
               payment=$(jq -er '.paymentStatus | ascii_downcase' "$dir/channel.json")
               if [[ "$status" == settled && "$payment" == paid ]] && jq -e '((.minerPaid // "0")|tonumber)>0 and ((.aggregateGn // "0")|tonumber)>0 and (.settlementTx // .settlement_tx | type == "string" and test("^0x[a-f0-9]{64}$"))' "$dir/channel.json" >/dev/null; then
                 tx=$(jq -er '.settlementTx // .settlement_tx' "$dir/channel.json")
-                nonce=$(date +%s%3N)
+                nonce=$(jq -r '.nonce // empty' <<<"$state")
+                if [[ -z "$nonce" ]]; then nonce=$(date +%s%3N); fi
                 state=$(jq --arg tx "$tx" --arg nonce "$nonce" '.tasks += [.task] | .phase="faucet" | .settlement_tx=$tx | .nonce=$nonce | .reconciliations=((.reconciliations // []) + [{task:.task,outcome:"finalized_paid",channel:.channel,tx:$tx}]) | del(.task,.task_prompt,.task_key,.channel,.diagnostic,.attempt,.retry_task)' <<<"$state")
                 save
                 echo "RECONCILIATION_CONFIRMED_PAID tx=$tx"
@@ -177,24 +178,29 @@ jobs:
             faucet)
               due=$(jq -er '.retry_at // 0' <<<"$state")
               now=$(date +%s)
-              if (( now < due )); then exit 0; fi
-              nonce=$(jq -er '.nonce' <<<"$state")
-              if "${signed[@]}" faucet request "$payer" --nonce "$nonce" --json >"$dir/faucet.json" 2>"$dir/faucet.err"; then
-                if jq -e '.finalized == true and (.tx_hash | test("^0x[a-f0-9]{64}$"))' "$dir/faucet.json" >/dev/null; then
-                  tx=$(jq -er '.tx_hash' "$dir/faucet.json")
-                  state=$(jq --arg tx "$tx" '.phase = "idle" | .faucet_tx = $tx | del(.nonce,.retry_at)' <<<"$state")
-                  save
-                  echo "Faucet finalized: $tx"
+              if (( now >= due )); then
+                nonce=$(jq -er '.nonce' <<<"$state")
+                if "${signed[@]}" faucet request "$payer" --nonce "$nonce" --json >"$dir/faucet.json" 2>"$dir/faucet.err"; then
+                  if jq -e '(.finalized == true or .transferStatus == "finalized") and ((.tx_hash // .txHash) | type == "string" and test("^0x[a-f0-9]{64}$"))' "$dir/faucet.json" >/dev/null; then
+                    tx=$(jq -er '.tx_hash // .txHash' "$dir/faucet.json")
+                    state=$(jq --arg tx "$tx" '.phase = "idle" | .faucet_tx = $tx | del(.nonce,.retry_at)' <<<"$state")
+                    save
+                    echo "Faucet finalized: $tx"
+                  else
+                    wait=$(jq -ser 'last | .retry_after_seconds // .retryAfterSeconds // .retry_after // 3600 | select(type == "number" and . >= 0 and . <= 604800 and . == floor)' "$dir/faucet.json" 2>/dev/null) || wait=3600
+                    state=$(jq --argjson retry "$((now + wait))" '.retry_at = $retry' <<<"$state")
+                    save
+                    echo 'Faucet claim not finalized; the existing nonce is retained and inference may use the confirmed wallet balance.'
+                  fi
                 else
-                  echo 'Faucet is awaiting finality. The existing nonce will be reused.'
-                  exit 0
+                  wait=$(jq -ser 'last | .retry_after_seconds // .retryAfterSeconds // .retry_after // 3600 | select(type == "number" and . >= 0 and . <= 604800 and . == floor)' "$dir/faucet.json" "$dir/faucet.err" 2>/dev/null) || wait=3600
+                  state=$(jq --argjson retry "$((now + wait))" '.retry_at = $retry' <<<"$state")
+                  save
+                  action=$(jq -er '.action // empty' "$dir/faucet.json" 2>/dev/null || jq -er '.action // empty' "$dir/faucet.err" 2>/dev/null || true)
+                  case "$action" in retry_later|fix_request|report_to_operator) echo "Faucet deferred (action=$action); existing nonce retained; continuing to inference." ;; *) echo 'Faucet deferred; existing nonce retained; continuing to inference.' ;; esac
                 fi
               else
-                wait=$(jq -ser 'last | .retry_after_seconds // 3600 | select(type == "number" and . >= 0 and . <= 604800 and . == floor)' "$dir/faucet.err") || wait=3600
-                state=$(jq --argjson retry "$((now + wait))" '.retry_at = $retry' <<<"$state")
-                save
-                echo 'Faucet claim deferred. The existing nonce is retained.'
-                exit 0
+                echo 'Faucet cooldown active; existing nonce retained; continuing to inference.'
               fi ;;
             idle) ;;
             *) echo 'Unrecognized FLOP state.'; exit 1 ;;
@@ -225,8 +231,8 @@ jobs:
             : >"$dir/docs.jsonl"
             : >"$dir/selected.jsonl"
             while IFS= read -r commit; do
-              sha=$(jq -er '.key | sub("^commit:"; "")' <<<"$commit")
-              gh api "repos/flop-labs/network/commits/$sha" >"$dir/commit.json" || continue
+              commit_sha=$(jq -er '.key | sub("^commit:"; "")' <<<"$commit")
+              gh api "repos/flop-labs/network/commits/$commit_sha" >"$dir/commit.json" || continue
               diff=$(jq -r '[.files[]? | select(.patch != null) | (.filename + "\n" + .patch)] | join("\n\n")' "$dir/commit.json")
               [[ ${#diff} -ge 400 ]] || continue
               printf '%s\n' "$commit" | jq --arg body "$(printf '%s' "$diff" | head -c 14000)" '.body=$body | .kind="code-review"' >>"$dir/selected.jsonl"
@@ -338,6 +344,22 @@ jobs:
           escrow=$(jq -er '.minEscrow' <<<"$selected")
           echo "PHASE miner-offers:complete miner=$MINER endpoint=$ENDPOINT"
 
+          echo 'PHASE wallet-balance:start'
+          if ! "${cli[@]}" balance "$payer" --json >"$dir/balance.json"; then
+            echo 'WALLET_BALANCE_READ_FAILED; refusing to open a channel'
+            exit 0
+          fi
+          if ! jq -e '(.free | tostring | test("^[0-9]+$"))' "$dir/balance.json" >/dev/null; then
+            echo 'WALLET_BALANCE_SCHEMA_INVALID; refusing to open a channel'
+            exit 1
+          fi
+          free_raw=$(jq -er '.free | tostring' "$dir/balance.json")
+          if (( ${#free_raw} < ${#escrow} )) || { (( ${#free_raw} == ${#escrow} )) && [[ "$free_raw" < "$escrow" ]]; }; then
+            echo 'INSUFFICIENT_FREE_BALANCE_FOR_CURRENT_SIGNED_OFFER; waiting without opening a channel'
+            exit 0
+          fi
+          echo "PHASE wallet-balance:complete free_base_units=$free_raw escrow_base_units=$escrow"
+
           echo 'PHASE miner-endpoint-preflight:start'
           status=$(curl --silent --show-error --connect-timeout 5 --max-time 10 -o "$dir/miner-info.json" -w '%{http_code}' "${ENDPOINT%/}/session/info" || true)
           if [[ "$status" != 200 && "$status" != 401 ]]; then
@@ -362,6 +384,7 @@ jobs:
             --model "$MODEL" --max-flop "$amount" --prompt "$TASK" --json >"$dir/result.json" 2>"$dir/session.err"; then
             # Warnings may precede the CLI JSON. Extract public identifiers and
             # fixed diagnostic codes without printing arbitrary stderr or prompts.
+            cat "$dir/session.err" "$dir/result.json" >"$dir/diagnostic.txt"
             diagnostic=$(jq -Rsc '
               def field($re): [match($re; "g").captures[0].string] | last // "";
               {
@@ -374,7 +397,18 @@ jobs:
                   elif test("miner did not advertise a session authentication challenge") then "MINER_SESSION_AUTH_UNAVAILABLE"
                   else "CLI_FAILURE_UNCLASSIFIED" end)
               }
-            ' "$dir/session.err")
+            ' "$dir/diagnostic.txt")
+            code=$(jq -er '.code' <<<"$diagnostic")
+            if [[ "$code" == NO_LIVE_SIGNED_OFFER || "$code" == MODEL_IDENTITY_UNRESOLVED || "$code" == MINER_SESSION_AUTH_UNAVAILABLE ]]; then
+              state=$(jq --arg key "$(jq -r '.task_key' <<<"$state")" --arg id "$(jq -r '.task' <<<"$state")" \
+                --arg prompt "$(jq -r '.task_prompt' <<<"$state")" --arg miner "$MINER" '
+                .phase="idle" | .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miner:$miner} |
+                del(.task,.task_key,.task_prompt,.channel,.diagnostic,.attempt)
+              ' <<<"$state")
+              save
+              echo "SAFE_PREOPEN_RETRY: miner=$MINER code=$code; exact task queued for another current offer"
+              exit 0
+            fi
             state=$(jq --argjson d "$diagnostic" '.channel = $d.channel | .diagnostic = $d' <<<"$state")
             save
             echo "Inference held for reconciliation ($(jq -r .code <<<"$diagnostic"))."
@@ -382,7 +416,8 @@ jobs:
           fi
           tx=$(jq -er 'select(.cooperative == true and .verified_turns > 0 and (.reply | length > 0)) |
             .settle_tx | select(test("^0x[a-f0-9]{64}$"))' "$dir/result.json")
-          nonce=$(date +%s%3N)
+          nonce=$(jq -r '.nonce // empty' <<<"$state")
+          if [[ -z "$nonce" ]]; then nonce=$(date +%s%3N); fi
           state=$(jq --arg id "$id" --arg tx "$tx" --arg nonce "$nonce" '
             .tasks += [$id] | .phase = "faucet" | .settlement_tx = $tx | .nonce = $nonce | del(.task,.task_key,.task_prompt,.channel,.attempt,.diagnostic,.retry_task)
           ' <<<"$state")
@@ -395,4 +430,5 @@ jobs:
               printf '</pre>\n'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+
 
