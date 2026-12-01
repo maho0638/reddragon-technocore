@@ -645,29 +645,31 @@ jobs:
               decodePolicyHash:hexToU8a(f.decode_policy_hash), measuredRoot:hexToU8a(f.model_hash),
               backendModelName:f.backend_model_name
             };
-            const proof=await sdk.computeChannel.fetchProvenSessionInfo(process.env.FLOP_ENDPOINT,{
+            const evidence=await sdk.computeChannel.fetchSessionInfoEvidence(process.env.FLOP_ENDPOINT,{
               genesisHash:hexToU8a(expectedGenesis), account:decodeAddress(process.env.FLOP_MINER),
-              minerAddress:process.env.FLOP_MINER, enclaveKey:hexToU8a(process.env.FLOP_MINER_ENCLAVE_KEY),
-              modelIdentity:identity
-            },fetch,AbortSignal.timeout(25000),2);
-            if(!proof.ready) throw new Error('miner_not_ready');
-            process.stdout.write(JSON.stringify({ok:true,model:process.env.FLOP_MODEL,ready:true}));
+              enclaveKey:hexToU8a(process.env.FLOP_MINER_ENCLAVE_KEY), modelIdentity:identity
+            });
+            if(!evidence || typeof evidence!=='object' || Object.keys(evidence).length===0)
+              throw new Error('miner_evidence_missing');
+            process.stdout.write(JSON.stringify({ok:true,model:process.env.FLOP_MODEL,verified:true}));
           } catch(e) {
             console.error('MINER_PROOF_REJECTED '+String(e?.message??e).slice(0,160));
             process.exitCode=1;
           }
           NODE
           then
-            state=$(jq --arg key "$candidate_key" --arg id "$id" --arg prompt "$TASK" --arg miner "$MINER" '
-              .phase="idle" | .last_run.outcome="miner_endpoint_proof_unavailable" |
+            proof_reason=$(sed -n 's/^MINER_PROOF_REJECTED //p' "$dir/miner-proof.err" | tail -n1 | tr -cd '[:alnum:]_ .:-' | cut -c1-120)
+            [[ -n "$proof_reason" ]] || proof_reason=unspecified
+            state=$(jq --arg reason "$proof_reason" --arg key "$candidate_key" --arg id "$id" --arg prompt "$TASK" --arg miner "$MINER" '
+              .phase="idle" | .last_run.outcome="miner_endpoint_proof_unavailable" | .last_run.proof_reason=$reason |
               .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miners:(((.retry_task.exclude_miners // []) + [(.retry_task.exclude_miner // empty)] + [$miner]) | map(select(type=="string")) | unique)} |
               del(.task,.task_key,.task_prompt,.channel,.diagnostic,.attempt)
             ' <<<"$state")
             save
-            echo "SAFE_PREOPEN_RETRY: miner endpoint proof failed; task queued for another current offer (miner=$MINER)."
+            echo "SAFE_PREOPEN_RETRY: miner endpoint proof failed reason=$proof_reason; task queued for another current offer (miner=$MINER)."
             exit 0
           fi
-          jq -e --arg model "$MODEL" '.ok==true and .ready==true and .model==$model' "$dir/miner-proof.json" >/dev/null || {
+          jq -e --arg model "$MODEL" '.ok==true and .verified==true and .model==$model' "$dir/miner-proof.json" >/dev/null || {
             state=$(jq --arg key "$candidate_key" --arg id "$id" --arg prompt "$TASK" --arg miner "$MINER" '
               .phase="idle" | .last_run.outcome="miner_endpoint_proof_schema_invalid" |
               .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miners:(((.retry_task.exclude_miners // []) + [(.retry_task.exclude_miner // empty)] + [$miner]) | map(select(type=="string")) | unique)} |
