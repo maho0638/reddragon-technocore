@@ -224,7 +224,16 @@ jobs:
               }));
               found=rows.find(Boolean)||null;
             }
-            let result={finalized_head:head,found:false,blocks_checked:checked,block_read_failures:failed};
+            const latestHead=await api.at(headHash);
+            const stored=await latestHead.query.computeChannel.channels(process.env.FLOP_RECONCILE_CHANNEL);
+            const chainChannel=stored.isSome?stored.unwrap():null;
+            const chainChannelJson=chainChannel?.toJSON()??null;
+            const chainPayer=chainChannel?.agent?.toString()??'';
+            const chainState=chainChannel?.state?.type??chainChannel?.state?.toString()??'Missing';
+            const assetNow=await latestHead.query.assets.account('0x9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f44f7f076ee',process.env.FLOP_VOUCHER_ACCOUNT);
+            const balanceNow=assetNow.isSome?assetNow.unwrap().balance.toString():'0';
+            const deltaNow=(BigInt(balanceNow)-BigInt(process.env.FLOP_VOUCHER_BEFORE)).toString();
+            let result={finalized_head:head,found:false,blocks_checked:checked,block_read_failures:failed,chain_channel:chainChannelJson,chain_channel_state:chainState,chain_payer:chainPayer,balance_base_units:balanceNow,voucher_delta_base_units:deltaNow};
             if(found) {
               const atBlock=await api.at(found.hash);
               const records=await atBlock.query.system.events();
@@ -310,7 +319,27 @@ jobs:
               tx_hint=$(jq -er '.diagnostic.tx_hint // empty' <<<"$state") || tx_hint=
               voucher_before=$(jq -er '.voucher_balance_base_units // "0"' <<<"$state")
               if [[ -n "$channel" && "$tx_hint" =~ ^0x[a-f0-9]{64}$ ]] && direct_settlement_snapshot "$dir/direct-settlement.json" "$channel" "$tx_hint" "$voucher_before"; then
-                echo "DIRECT_RECONCILIATION_SNAPSHOT $(jq -c '{finalized_head,found,blocks_checked,block_read_failures,block,tx,extrinsic_index,has_success,settled_event,channel,payer,channel_state,balance_base_units,voucher_delta_base_units,verified,events}' "$dir/direct-settlement.json")"
+                echo "DIRECT_RECONCILIATION_SNAPSHOT $(jq -c '{finalized_head,found,blocks_checked,block_read_failures,block,tx,extrinsic_index,has_success,settled_event,channel,payer,channel_state,chain_channel,chain_channel_state,chain_payer,balance_base_units,voucher_delta_base_units,verified,events}' "$dir/direct-settlement.json")"
+                if jq -e --arg payer "$payer" '((.chain_channel_state|ascii_downcase)=="settled") and .chain_payer==$payer and ((.voucher_delta_base_units|tonumber)>0)' "$dir/direct-settlement.json" >/dev/null && \
+                   jq -e '(.observationHead=="finalized") and ((.status|ascii_downcase)=="settled") and ((.paymentStatus|ascii_downcase)=="paid") and ((.minerPaid // "0")|tonumber)>0 and ((.aggregateGn // "0")|tonumber)>0' "$dir/channel.json" >/dev/null; then
+                  delta=$(jq -er '.voucher_delta_base_units' "$dir/direct-settlement.json")
+                  after=$(jq -er '.balance_base_units' "$dir/direct-settlement.json")
+                  block=$(jq -er '.finalized_head' "$dir/direct-settlement.json")
+                  paid=$(jq -er '.minerPaid' "$dir/channel.json")
+                  aggregate=$(jq -er '.aggregateGn' "$dir/channel.json")
+                  nonce=$(jq -r '.nonce // empty' <<<"$state")
+                  if [[ -z "$nonce" ]]; then nonce=$(date +%s%3N); fi
+                  state=$(jq --arg nonce "$nonce" --arg channel "$channel" --arg delta "$delta" --arg after "$after" --arg block "$block" --arg paid "$paid" --arg aggregate "$aggregate" '
+                    .tasks += [.task] | .phase="faucet" | .nonce=$nonce |
+                    .voucher_balance_base_units=$after | .voucher_balance_block=$block |
+                    .voucher_verified={channel:$channel,delta_base_units:$delta,after_base_units:$after,finalized_block:$block,miner_paid:$paid,aggregate_gn:$aggregate,source:"finalized_rpc_channel+flopscan"} |
+                    .reconciliations=((.reconciliations // []) + [{task:.task,outcome:"finalized_paid_and_voucher_verified",channel:$channel,miner_paid:$paid,voucher_delta_base_units:$delta,source:"finalized_rpc_channel+flopscan"}]) |
+                    del(.task,.task_prompt,.task_key,.channel,.diagnostic,.attempt,.retry_task)
+                  ' <<<"$state")
+                  save
+                  echo "FINALIZED_CHANNEL_PAYMENT_AND_VOUCHER_VERIFIED channel=$channel miner_paid=$paid aggregate_gn=$aggregate voucher_delta_base_units=$delta block=$block"
+                  exit 0
+                fi
                 if jq -e '.verified==true' "$dir/direct-settlement.json" >/dev/null; then
                   tx=$(jq -er '.tx' "$dir/direct-settlement.json")
                   delta=$(jq -er '.voucher_delta_base_units' "$dir/direct-settlement.json")
