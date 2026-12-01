@@ -265,6 +265,28 @@ jobs:
             if ! jq -e '.finalized_head|type=="number"' "$target.tmp" >/dev/null; then rm -f "$target.tmp"; return 1; fi
             mv "$target.tmp" "$target"
           }
+          scan_latest_payer_channel() {
+            local target=$1
+            FLOP_CHANNEL_SCAN_PAYER="$payer" timeout 30s node --input-type=module >"$target.tmp" 2>"$target.err" <<'NODE'
+          import { pathToFileURL } from 'node:url';
+          const sdk=await import(pathToFileURL(process.env.RUNNER_TEMP+'/flop-cli/node_modules/@flop-labs/sdk/dist/index.js'));
+          const api=await sdk.connectFlopApi(sdk.getFlopNetworkProfile('testnet').rpc,undefined,{expectedGenesisHash:'0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800'});
+          try {
+            const head=await api.rpc.chain.getFinalizedHead(), at=await api.at(head);
+            const rows=await at.query.computeChannel.channels.entries();
+            const mine=rows.map(([key,value])=>{const v=value.unwrap();return {channel:key.args[0].toHex(),agent:v.agent.toString(),opened_at:v.openedAt.toString(),state:v.state.type}})
+              .filter(x=>x.agent===process.env.FLOP_CHANNEL_SCAN_PAYER)
+              .sort((a,b)=>BigInt(a.opened_at)<BigInt(b.opened_at)?1:-1);
+            process.stdout.write(JSON.stringify({latest:mine[0]??null}));
+          } finally { await api.disconnect(); }
+          NODE
+            local rc=$?
+            if [[ $rc -ne 0 ]] || ! jq -e 'type=="object" and (.latest==null or (.latest.channel|type=="string"))' "$target.tmp" >/dev/null; then
+              rm -f "$target.tmp"
+              return 1
+            fi
+            mv "$target.tmp" "$target"
+          }
           preopen_rpc_unavailable() {
             state=$(jq '.last_run.outcome="preopen_rpc_unavailable"' <<<"$state")
             save
