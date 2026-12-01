@@ -282,6 +282,9 @@ jobs:
           NODE
             local rc=$?
             if [[ $rc -ne 0 ]] || ! jq -e 'type=="object" and (.latest==null or (.latest.channel|type=="string"))' "$target.tmp" >/dev/null; then
+              scan_reason=$(sed -n '1p' "$target.err" 2>/dev/null | tr -cd '[:alnum:]_ .:-' | cut -c1-120)
+              [[ -n "$scan_reason" ]] || scan_reason=invalid_response
+              echo "CHANNEL_SCAN_RPC_ERROR reason=$scan_reason"
               rm -f "$target.tmp"
               return 1
             fi
