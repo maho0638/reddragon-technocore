@@ -62,6 +62,7 @@ jobs:
           FLOP_KEYSTORE_PASSWORD: ${{ secrets.FLOP_CLI_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
+          trap 'rc=$?; echo "SCRIPT_ERROR line=$LINENO status=$rc"; exit "$rc"' ERR
           umask 077
           payer=5HBqG8RN2WMPKhwq4AfGEPRBGsn82JQc28JU5pKCYW2QZFtW
           branch=flop-inference-state
