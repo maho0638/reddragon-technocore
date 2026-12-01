@@ -165,7 +165,7 @@ jobs:
           }
           voucher_snapshot() {
             local target=$1
-            if ! timeout 35s node --input-type=module >"$target.tmp" 2>"$target.err" <<'NODE'
+            if ! FLOP_VOUCHER_ACCOUNT="$payer" timeout 35s node --input-type=module >"$target.tmp" 2>"$target.err" <<'NODE'
           import { pathToFileURL } from 'node:url';
           const sdk=await import(pathToFileURL(process.env.RUNNER_TEMP+'/flop-cli/node_modules/@flop-labs/sdk/dist/index.js'));
           const expected='0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
