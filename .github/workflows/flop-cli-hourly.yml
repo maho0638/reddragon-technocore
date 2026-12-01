@@ -328,6 +328,10 @@ jobs:
                   echo "DIRECT_FINALITY_PAID_AND_VOUCHER_VERIFIED tx=$tx channel=$channel delta_base_units=$delta block=$block"
                   exit 0
                 fi
+              else
+                direct_reason=$(sed -n '1p' "$dir/direct-settlement.err" 2>/dev/null | tr -cd '[:alnum:]_ .:-' | cut -c1-140)
+                [[ -n "$direct_reason" ]] || direct_reason=unavailable
+                echo "DIRECT_RECONCILIATION_UNAVAILABLE reason=$direct_reason"
               fi
               channel=$(jq -er '.channel // .diagnostic.channel // empty' <<<"$state") || channel=
               tx_hint=$(jq -er '.diagnostic.tx_hint // empty' <<<"$state") || tx_hint=
