@@ -272,12 +272,15 @@ jobs:
             if ! timeout 35s "${cli[@]}" channel list --agent "$payer" --miner "$miner" --include-closed --json >"$target.tmp" 2>"$target.err"; then
               source=flopscan
               if ! curl --fail --silent --show-error --max-time 15 --get "https://testnet.flopscan.io/api/compute-channels" \
-                --data-urlencode "agent=$payer" --data-urlencode 'limit=100' >"$target.tmp"; then
-                scan_reason=$(sed -n '1p' "$target.err" | tr -cd '[:alnum:]_ .:-' | cut -c1-100)
-                echo "CHANNEL_LIST_UNAVAILABLE cli=${scan_reason:-rpc_error} indexer=unavailable"
-                rm -f "$target.tmp"
+                --data-urlencode "agent=$payer" --data-urlencode 'limit=100' -o "$target.tmp" -w '%{http_code}' >"$target.status" 2>"$target.indexer.err"; then
+                scan_reason=$(sed -n '1p' "$target.err" | tr -cd '[:alnum:]_ .:-' | cut -c1-80)
+                indexer_reason=$(sed -n '1p' "$target.indexer.err" | tr -cd '[:alnum:]_ .:-' | cut -c1-80)
+                status=$(cat "$target.status" 2>/dev/null | tr -cd '0-9' | cut -c1-3)
+                echo "CHANNEL_LIST_UNAVAILABLE cli=${scan_reason:-rpc_error} indexer_status=${status:-none} indexer_reason=${indexer_reason:-unavailable}"
+                rm -f "$target.tmp" "$target.status"
                 return 1
               fi
+              rm -f "$target.status" "$target.indexer.err"
             fi
             if ! jq -cer --arg payer "$payer" --arg miner "$miner" --arg source "$source" '
               def rows:
