@@ -292,7 +292,7 @@ jobs:
                 if "${signed[@]}" faucet request "$payer" --nonce "$nonce" --json >"$dir/faucet.json" 2>"$dir/faucet.err"; then
                   if jq -e '(.finalized == true or .transferStatus == "finalized") and ((.tx_hash // .txHash) | type == "string" and test("^0x[a-f0-9]{64}$"))' "$dir/faucet.json" >/dev/null; then
                     tx=$(jq -er '.tx_hash // .txHash' "$dir/faucet.json")
-                    state=$(jq --arg tx "$tx" '.phase = "idle" | .faucet_tx = $tx | del(.nonce,.retry_at)' <<<"$state")
+                    state=$(jq --arg tx "$tx" '.phase = "idle" | .faucet_tx = $tx | del(.nonce,.retry_at,.free_balance_base_units)' <<<"$state")
                     save
                     echo "Faucet finalized: $tx"
                   else
@@ -415,6 +415,7 @@ jobs:
 
 
           echo "PHASE miner-offers:fetch primary=$FLOP_INDEXER_URL model=$MODEL"
+          cached_balance=$(jq -r '.free_balance_base_units // empty' <<<"$state")
           rejected=$(jq -c '[.retry_task.exclude_miners[]?, .retry_task.exclude_miner?] | map(select(type=="string")) | unique' <<<"$state")
           selected=
           community_indexer=https://live.138-201-203-184.sslip.io
@@ -440,10 +441,11 @@ jobs:
               echo 'COMMUNITY_PICKER_UNAVAILABLE'
             fi
           fi
-          offer_sources=("$FLOP_INDEXER_URL")
+          offer_sources=()
           if [[ "${FLOP_INDEXER_URL%/}" != "https://flop.tensormesh.app" ]]; then
             offer_sources+=("https://flop.tensormesh.app")
           fi
+          offer_sources+=("$FLOP_INDEXER_URL")
           if [[ -n "$community_pick" ]]; then offer_sources+=("$community_indexer"); fi
           for offer_indexer in "${offer_sources[@]}"; do
             echo "PHASE miner-offers:try url=$offer_indexer"
@@ -455,7 +457,7 @@ jobs:
               echo "MINER_OFFER_SCHEMA_INVALID url=$offer_indexer"
               continue
             fi
-            selected=$(jq -cer --arg model "$MODEL" --arg payer "$payer" --arg offer_indexer "$offer_indexer" --argjson rejected "$rejected" --argjson pick "${community_pick:-null}" '
+            selected=$(jq -cer --arg model "$MODEL" --arg payer "$payer" --arg offer_indexer "$offer_indexer" --arg cached_balance "$cached_balance" --argjson rejected "$rejected" --argjson pick "${community_pick:-null}" '
               [.data[]
                | select(.model_slug == $model)
                | (if $offer_indexer == "https://live.138-201-203-184.sslip.io" then
@@ -463,6 +465,7 @@ jobs:
                   else . end)
                | select(.offer.miner | type == "string" and test("^[1-9A-HJ-NP-Za-km-z]{47,49}$") and . != $payer)
                | select(.offer.miner as $miner | ($rejected | index($miner)) == null)
+               | select(($cached_balance|length)==0 or ((.offer.minEscrow|length)<($cached_balance|length)) or ((.offer.minEscrow|length)==($cached_balance|length) and .offer.minEscrow <= $cached_balance))
                | select(.endpoint | type == "string" and test("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^[:space:]]*)?$"))
                | select(.offer.minEscrow | type == "string" and test("^[1-9][0-9]{0,29}$"))
                | select((.offer.modelHash // .offer.model_hash) | type == "string" and test("^(0x)?[0-9a-f]{64}$"))
@@ -571,6 +574,8 @@ jobs:
             exit 1
           fi
           free_raw=$(jq -er '.free | tostring' "$dir/balance.json")
+          state=$(jq --arg free "$free_raw" '.free_balance_base_units=$free' <<<"$state")
+          save
           if (( ${#free_raw} < ${#escrow} )) || { (( ${#free_raw} == ${#escrow} )) && [[ "$free_raw" < "$escrow" ]]; }; then
             state=$(jq --arg key "$candidate_key" --arg id "$id" --arg prompt "$TASK" --arg miner "$MINER" '
               .phase="idle" | .last_run.outcome="offer_exceeds_free_balance" |
