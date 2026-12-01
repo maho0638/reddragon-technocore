@@ -699,7 +699,7 @@ jobs:
             echo "SAFE_PREOPEN_RETRY: miner endpoint proof failed; task queued for another current offer (miner=$MINER)."
             exit 0
           fi
-          jq -e '.ok==true and .ready==true and .model==$ENV.FLOP_MODEL' "$dir/miner-proof.json" >/dev/null || {
+          jq -e --arg model "$MODEL" '.ok==true and .ready==true and .model==$model' "$dir/miner-proof.json" >/dev/null || {
             state=$(jq --arg key "$candidate_key" --arg id "$id" --arg prompt "$TASK" --arg miner "$MINER" '
               .phase="idle" | .last_run.outcome="miner_endpoint_proof_schema_invalid" |
               .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miner:$miner} |
