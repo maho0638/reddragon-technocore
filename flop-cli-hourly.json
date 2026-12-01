@@ -45,8 +45,8 @@
   },
   "free_balance_base_units": "1292766970250469285",
   "cadence_lock": {
-    "bucket": "2026-12-01T22:40",
-    "run_id": "46762166244"
+    "bucket": "2026-12-01T22:35",
+    "run_id": "safe-reconciliation-unlock"
   },
   "voucher_balance_base_units": "8500000000000000000",
   "voucher_balance_block": "552180",
