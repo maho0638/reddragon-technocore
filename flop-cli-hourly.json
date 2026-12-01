@@ -79,5 +79,6 @@
     "channel": "",
     "tx_hint": "",
     "code": "CLI_FAILURE_UNCLASSIFIED"
-  }
+  },
+  "last_verified_channel_opened_at": 552318
 }
