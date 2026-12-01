@@ -24,7 +24,8 @@
   "last_run": {
     "id": "46736285431",
     "event": "push",
-    "started_at": "2026-12-01T20:19:24Z"
+    "started_at": "2026-12-01T20:19:24Z",
+    "outcome": "preopen_rpc_unavailable"
   },
   "retry_at": 1796156367,
   "hourly_lock": {
