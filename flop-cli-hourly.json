@@ -44,7 +44,7 @@
   },
   "free_balance_base_units": "1292766970250469285",
   "cadence_lock": {
-    "bucket": "2026-12-01T22:10",
-    "run_id": "46757257435"
+    "bucket": "2026-12-01T22:05",
+    "run_id": "retry-voucher-query-address"
   }
 }
