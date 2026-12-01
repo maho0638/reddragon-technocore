@@ -53,7 +53,7 @@ jobs:
       - name: Install the reviewed official CLI
         if: env.FLOP_ENABLED == 'true'
         shell: bash
-        run: npm install --prefix "$RUNNER_TEMP/flop-cli" --ignore-scripts --no-audit --no-fund @flop-labs/cli@0.10.5
+        run: npm install --prefix "$RUNNER_TEMP/flop-cli" --ignore-scripts --no-audit --no-fund @flop-labs/cli@0.10.4 @flop-labs/sdk@0.14.0
       - name: Reconcile faucet or run one real task with the official CLI
         if: env.FLOP_ENABLED == 'true'
         shell: bash
