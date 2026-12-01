@@ -343,6 +343,30 @@ jobs:
               channel=$(jq -er '.channel // .diagnostic.channel // empty' <<<"$state") || channel=
               tx_hint=$(jq -er '.diagnostic.tx_hint // empty' <<<"$state") || tx_hint=
               voucher_before=$(jq -er '.voucher_balance_base_units // "0"' <<<"$state")
+              if [[ -z "$channel" && -z "$tx_hint" ]]; then
+                prior_opened=$(jq -er '.last_verified_channel_opened_at // "0"' <<<"$state")
+                if ! scan_latest_payer_channel "$dir/recent-channels.json"; then
+                  echo 'CHANNEL_DISCOVERY_WAIT: finalized payer channel scan unavailable; pending state retained.'
+                  exit 0
+                fi
+                discovered=$(jq -c '.latest // empty' "$dir/recent-channels.json")
+                if [[ -n "$discovered" ]] && (( $(jq -er '.opened_at' <<<"$discovered") > prior_opened )); then
+                  channel=$(jq -er '.channel' <<<"$discovered")
+                  state=$(jq --arg channel "$channel" '.channel=$channel' <<<"$state")
+                  save
+                  echo "CHANNEL_DISCOVERED_FROM_FINALIZED_STATE channel=$channel opened_at=$(jq -r .opened_at <<<"$discovered")"
+                else
+                  miner=$(jq -er '.attempt.miner' <<<"$state")
+                  state=$(jq --arg miner "$miner" '
+                    .phase="idle" | .last_run.outcome="no_new_finalized_channel_after_cli_failure" |
+                    .retry_task={key:.task_key,id:.task,prompt:.task_prompt,exclude_miners:(((.retry_task.exclude_miners // []) + [(.retry_task.exclude_miner // empty)] + [$miner]) | map(select(type=="string")) | unique)} |
+                    del(.task,.task_key,.task_prompt,.channel,.diagnostic,.attempt)
+                  ' <<<"$state")
+                  save
+                  echo "SAFE_PREOPEN_RETRY: no new finalized channel after CLI failure; miner=$miner excluded and task requeued."
+                  exit 0
+                fi
+              fi
               if [[ -n "$channel" && "$tx_hint" =~ ^0x[a-f0-9]{64}$ ]] && direct_settlement_snapshot "$dir/direct-settlement.json" "$channel" "$tx_hint" "$voucher_before"; then
                 echo "DIRECT_RECONCILIATION_SNAPSHOT $(jq -c '{finalized_head,found,blocks_checked,block_read_failures,block,tx,extrinsic_index,has_success,settled_event,channel,payer,channel_state,chain_channel,chain_channel_state,chain_payer,balance_base_units,voucher_delta_base_units,verified,events}' "$dir/direct-settlement.json")"
                 if jq -e '.verified==true' "$dir/direct-settlement.json" >/dev/null; then
