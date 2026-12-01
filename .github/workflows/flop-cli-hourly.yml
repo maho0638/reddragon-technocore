@@ -64,7 +64,6 @@ jobs:
           set -euo pipefail
           umask 077
           payer=5HBqG8RN2WMPKhwq4AfGEPRBGsn82JQc28JU5pKCYW2QZFtW
-          old_channel=0x6e2dc0161d77bd67633e5775856e52efb84388aeb4d5468505680fbf47524494
           branch=flop-inference-state
           path="repos/$GITHUB_REPOSITORY/contents/flop-cli-hourly.json"
           dir=$(mktemp -d)
@@ -543,20 +542,20 @@ jobs:
           fi
 
           echo 'PHASE channel-check:start'
-          if ! readonly_rpc "$dir/channels.json" channel list --agent "$payer" --include-closed --json; then
+          if ! readonly_rpc "$dir/channels.json" channel list --agent "$payer" --miner "$MINER" --include-closed --json; then
             preopen_rpc_unavailable
-            echo 'CHANNEL_LIST_COMMAND_FAILED: bounded read retries exhausted; no inference opened; eligible for next trigger.'
+            echo 'SCOPED_MINER_CHANNEL_QUERY_FAILED: single bounded read failed; no inference opened; wait for next trusted trigger.'
             exit 1
           fi
-          if ! jq -e --arg old "$old_channel" '
+          if ! jq -e '
             def terminal: if (.state|type) == "string" then (.state|ascii_downcase) == "closed"
                           else (.state|keys|map(ascii_downcase)|index("closed")) != null end;
-            (.channels | any(.channel_id == $old and terminal)) and (.channels | all(terminal))
+            (.channels | all(terminal))
           ' "$dir/channels.json" >/dev/null; then
-            echo 'CHANNEL_CHECK_FAILED: earlier channel not closed or another channel remains open'
+            echo 'SCOPED_CHANNEL_CHECK_FAILED: selected miner has an unresolved channel; no new session opened.'
             exit 1
           fi
-          echo 'PHASE channel-check:complete closed=true'
+          echo 'PHASE channel-check:complete selected_miner_terminal=true'
 
           echo 'PHASE wallet-balance:start'
           if ! readonly_rpc "$dir/balance.json" balance "$payer" --json; then
