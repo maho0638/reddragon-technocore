@@ -355,6 +355,7 @@ jobs:
                 echo 'RECONCILIATION_WAIT: channel identity/finality not proven; pending state retained.'
                 exit 0
               fi
+              echo "EXPLORER_CHANNEL_SNAPSHOT $(jq -c '{observationHead,channelId:(.channelId // .channel_id),status,paymentStatus,minerPaid,aggregateGn,settlementTx:(.settlementTx // .settlement_tx),refundTx:(.refundTx // .refund_tx),ackDeadline:(.ackDeadline // .ack_deadline)}' "$dir/channel.json")"
               if [[ "$tx_hint" =~ ^0x[a-f0-9]{64}$ ]]; then
                 if curl --fail --silent --show-error --max-time 15 "https://testnet.flopscan.io/api/transactions/$tx_hint" >"$dir/open-tx.json" && \
                   jq -e --arg tx "$tx_hint" '.observationHead == "finalized" and (.hash // .txHash // .tx_hash) == $tx and (.success == true)' "$dir/open-tx.json" >/dev/null; then
