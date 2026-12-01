@@ -573,7 +573,13 @@ jobs:
           fi
           free_raw=$(jq -er '.free | tostring' "$dir/balance.json")
           if (( ${#free_raw} < ${#escrow} )) || { (( ${#free_raw} == ${#escrow} )) && [[ "$free_raw" < "$escrow" ]]; }; then
-            echo 'INSUFFICIENT_FREE_BALANCE_FOR_CURRENT_SIGNED_OFFER; waiting without opening a channel'
+            state=$(jq --arg key "$candidate_key" --arg id "$id" --arg prompt "$TASK" --arg miner "$MINER" '
+              .phase="idle" | .last_run.outcome="offer_exceeds_free_balance" |
+              .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miner:$miner} |
+              del(.task,.task_key,.task_prompt,.channel,.attempt,.diagnostic)
+            ' <<<"$state")
+            save
+            echo "OFFER_EXCEEDS_FREE_BALANCE: free_base_units=$free_raw offer_min_base_units=$escrow; exact task queued for a different miner."
             exit 0
           fi
           echo "PHASE wallet-balance:complete free_base_units=$free_raw escrow_base_units=$escrow"
