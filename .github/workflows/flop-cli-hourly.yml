@@ -1,7 +1,7 @@
-name: FLOP CLI Testnet hourly
+name: FLOP CLI Testnet autonomous
 on:
   schedule:
-    - cron: '47 * * * *'
+    - cron: '*/5 * * * *'
   push:
     branches: [main]
     paths:
@@ -167,14 +167,16 @@ jobs:
             state=$(jq '.last_run.outcome="preopen_rpc_unavailable"' <<<"$state")
             save
           }
-          hour_bucket=$(date -u +%Y-%m-%dT%H)
-          locked_hour=$(jq -r '.hourly_lock.hour // ""' <<<"$state")
-          if [[ "$locked_hour" == "$hour_bucket" ]]; then
-            echo "HOURLY_LOCK_HELD hour=$hour_bucket; nonce/state unchanged."
+          minute=$(date -u +%M)
+          minute=$((10#$minute - 10#$minute % 5))
+          cadence_bucket="$(date -u +%Y-%m-%dT%H):$(printf '%02d' "$minute")"
+          locked_bucket=$(jq -r '.cadence_lock.bucket // ""' <<<"$state")
+          if [[ "$locked_bucket" == "$cadence_bucket" ]]; then
+            echo "FIVE_MINUTE_LOCK_HELD bucket=$cadence_bucket; nonce/state unchanged."
             exit 0
           fi
-          state=$(jq --arg hour "$hour_bucket" --arg run "$GITHUB_RUN_ID" \
-            '.hourly_lock={hour:$hour,run_id:$run}' <<<"$state")
+          state=$(jq --arg bucket "$cadence_bucket" --arg run "$GITHUB_RUN_ID" \
+            '.cadence_lock={bucket:$bucket,run_id:$run}' <<<"$state")
           save
 
           run_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -421,6 +423,14 @@ jobs:
 
 
           echo "PHASE miner-offers:fetch primary=$FLOP_INDEXER_URL model=$MODEL"
+          if ! curl --fail --silent --show-error --max-time 12 https://gateway.testnet.flop.network/v1/models >"$dir/model-catalog.json"; then
+            echo 'MODEL_CATALOG_UNAVAILABLE; no channel opened.'
+            exit 0
+          fi
+          model_hash=$(jq -er --arg model "$MODEL" '.data[] | select(.id==$model) | .["x-flop"].model_hash | select(type=="string" and test("^(0x)?[0-9a-fA-F]{64}$"))' "$dir/model-catalog.json") || {
+            echo 'MODEL_IDENTITY_UNRESOLVED; no channel opened.'
+            exit 0
+          }
           cached_balance=$(jq -r '.free_balance_base_units // empty' <<<"$state")
           rejected=$(jq -c '[.retry_task.exclude_miners[]?, .retry_task.exclude_miner?] | map(select(type=="string")) | unique' <<<"$state")
           selected=
@@ -448,6 +458,9 @@ jobs:
             fi
           fi
           offer_sources=()
+          if [[ "${FLOP_INDEXER_URL%/}" != "https://mailbox.testnet.flop.network" ]]; then
+            offer_sources+=("https://mailbox.testnet.flop.network")
+          fi
           if [[ "${FLOP_INDEXER_URL%/}" != "https://flop.tensormesh.app" ]]; then
             offer_sources+=("https://flop.tensormesh.app")
           fi
@@ -455,7 +468,13 @@ jobs:
           if [[ -n "$community_pick" ]]; then offer_sources+=("$community_indexer"); fi
           for offer_indexer in "${offer_sources[@]}"; do
             echo "PHASE miner-offers:try url=$offer_indexer"
-            if ! curl --fail --silent --show-error --max-time 15 "${offer_indexer%/}/api/session-offers" >"$dir/offers.json"; then
+            if [[ "$offer_indexer" == "https://mailbox.testnet.flop.network" ]]; then
+              if ! curl --fail --silent --show-error --max-time 15 --get "${offer_indexer%/}/api/session-offers" \
+                --data-urlencode "model=$model_hash" --data-urlencode 'limit=100' >"$dir/offers.json"; then
+                echo "MINER_OFFER_FETCH_UNAVAILABLE url=$offer_indexer"
+                continue
+              fi
+            elif ! curl --fail --silent --show-error --max-time 15 "${offer_indexer%/}/api/session-offers" >"$dir/offers.json"; then
               echo "MINER_OFFER_FETCH_UNAVAILABLE url=$offer_indexer"
               continue
             fi
@@ -463,9 +482,9 @@ jobs:
               echo "MINER_OFFER_SCHEMA_INVALID url=$offer_indexer"
               continue
             fi
-            selected=$(jq -cer --arg model "$MODEL" --arg payer "$payer" --arg offer_indexer "$offer_indexer" --arg cached_balance "$cached_balance" --argjson rejected "$rejected" --argjson pick "${community_pick:-null}" '
+            selected=$(jq -cer --arg model "$MODEL" --arg model_hash "$model_hash" --arg payer "$payer" --arg offer_indexer "$offer_indexer" --arg cached_balance "$cached_balance" --argjson rejected "$rejected" --argjson pick "${community_pick:-null}" '
               [.data[]
-               | select(.model_slug == $model)
+               | select((.model_slug == $model) or ((((.offer.modelHash // .offer.model_hash // "") | tostring | sub("^0x";"") | ascii_downcase) == ($model_hash | sub("^0x";"") | ascii_downcase))))
                | (if $offer_indexer == "https://live.138-201-203-184.sslip.io" then
                     select(.offer.miner == ($pick | .miner) and .endpoint == ($pick | .endpoint))
                   else . end)
