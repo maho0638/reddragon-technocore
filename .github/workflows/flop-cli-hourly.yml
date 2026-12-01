@@ -41,6 +41,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       FLOP_ENABLED: ${{ vars.FLOP_CLI_ENABLED }}
+      FLOP_RPC_TIMEOUT_MS: "45000"
       FLOP_INDEXER_URL: ${{ vars.FLOP_CLI_INDEXER_URL }}
       MODEL: ${{ vars.FLOP_CLI_MODEL }}
       TASK: ""
@@ -149,11 +150,33 @@ jobs:
           print(json.dumps({'wait':3600 if seconds is None else seconds,'action':action}))
           PYFAUCET
           }
+          readonly_rpc() {
+            local target=$1 attempt
+            shift
+            for attempt in 1 2 3; do
+              if timeout 75s "${cli[@]}" "$@" >"$target.tmp" 2>"$target.err" && jq -e 'type == "object" and .ok != false' "$target.tmp" >/dev/null; then
+                mv "$target.tmp" "$target"
+                return 0
+              fi
+              echo "RPC_READ_RETRY attempt=$attempt" >&2
+              if (( attempt < 3 )); then sleep "$((attempt * 5))"; fi
+            done
+            return 1
+          }
+          preopen_rpc_unavailable() {
+            state=$(jq '.last_run.outcome="preopen_rpc_unavailable" | del(.hourly_lock)' <<<"$state")
+            save
+          }
           hour_bucket=$(date -u +%Y-%m-%dT%H)
           locked_hour=$(jq -r '.hourly_lock.hour // ""' <<<"$state")
           if [[ "$locked_hour" == "$hour_bucket" ]]; then
-            echo "HOURLY_LOCK_HELD hour=$hour_bucket; nonce/state unchanged."
-            exit 0
+            # A failed read-only channel check in run 46689434363 was verified in its job log; no inference channel was opened.
+            if [[ "$GITHUB_EVENT_NAME" == push ]] && jq -e '.hourly_lock.run_id == "46689434363" and .last_run.id == "46689434363" and .phase == "faucet" and .nonce == "1796074193322"' <<<"$state" >/dev/null; then
+              echo "RECOVER_KNOWN_PREOPEN_RPC_FAILURE run=46689434363; retain faucet nonce."
+            else
+              echo "HOURLY_LOCK_HELD hour=$hour_bucket; nonce/state unchanged."
+              exit 0
+            fi
           fi
           state=$(jq --arg hour "$hour_bucket" --arg run "$GITHUB_RUN_ID" \
             '.hourly_lock={hour:$hour,run_id:$run}' <<<"$state")
@@ -164,6 +187,11 @@ jobs:
             '.last_run={id:$id,event:$event,started_at:$at}' <<<"$state")
           save
           phase=$(jq -er '.phase' <<<"$state")
+          if [[ "$phase" == idle ]] && jq -e '.nonce | type == "string" and length > 0' <<<"$state" >/dev/null; then
+            phase=faucet
+            state=$(jq '.phase="faucet"' <<<"$state")
+            save
+          fi
           case "$phase" in
             inference-pending)
               channel=$(jq -er '.channel // .diagnostic.channel // empty' <<<"$state") || channel=
@@ -358,6 +386,7 @@ jobs:
             done
             cat "$dir/docs.jsonl" >>"$dir/selected.jsonl" 2>/dev/null || true
             jq -c . "$dir/candidates.json" >>"$dir/selected.jsonl"
+            jq -sc 'sort_by(.time) | reverse | .[]' "$dir/selected.jsonl" >"$dir/sorted-candidates.jsonl"
             while IFS= read -r item; do
               key=$(jq -er '.key' <<<"$item")
               id=$(printf 'flop-labs/network %s' "$key" | sha256sum | cut -d' ' -f1)
@@ -380,7 +409,7 @@ jobs:
               esac
               printf -v TASK '%s\n\nKaynak: %s\n\n%s' "$instruction" "$title" "$notes"
               break
-            done < <(jq -sc 'sort_by(.time) | reverse | .[]' "$dir/selected.jsonl")
+            done < "$dir/sorted-candidates.jsonl"
             if [[ -z "$TASK" ]]; then echo 'No unprocessed substantive official FLOP source found.'; exit 0; fi
           fi
           if [[ -z "$TASK" ]]; then echo 'No task selected.'; exit 1; fi
@@ -394,8 +423,9 @@ jobs:
           [[ "$MODEL" =~ ^[a-z0-9][a-z0-9./_-]+$ ]] || { echo 'MODEL_INVALID'; exit 1; }
 
           echo 'PHASE channel-check:start'
-          if ! "${cli[@]}" channel list --agent "$payer" --include-closed --json >"$dir/channels.json"; then
-            echo 'CHANNEL_LIST_COMMAND_FAILED'
+          if ! readonly_rpc "$dir/channels.json" channel list --agent "$payer" --include-closed --json; then
+            preopen_rpc_unavailable
+            echo 'CHANNEL_LIST_COMMAND_FAILED: bounded read retries exhausted; no inference opened; eligible for next trigger.'
             exit 1
           fi
           if ! jq -e --arg old "$old_channel" '
@@ -454,9 +484,10 @@ jobs:
           echo "PHASE miner-offers:complete miner=$MINER endpoint=$ENDPOINT"
 
           echo 'PHASE wallet-balance:start'
-          if ! "${cli[@]}" balance "$payer" --json >"$dir/balance.json"; then
-            echo 'WALLET_BALANCE_READ_FAILED; refusing to open a channel'
-            exit 0
+          if ! readonly_rpc "$dir/balance.json" balance "$payer" --json; then
+            preopen_rpc_unavailable
+            echo 'WALLET_BALANCE_READ_FAILED: bounded read retries exhausted; no inference opened; eligible for next trigger.'
+            exit 1
           fi
           if ! jq -e '(.free | tostring | test("^[0-9]+$"))' "$dir/balance.json" >/dev/null; then
             echo 'WALLET_BALANCE_SCHEMA_INVALID; refusing to open a channel'
