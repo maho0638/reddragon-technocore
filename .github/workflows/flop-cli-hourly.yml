@@ -520,15 +520,56 @@ jobs:
           community_indexer=https://live.138-201-203-184.sslip.io
           community_pick=
           community_rpc=
+          tensor_pick=
+          tensor_floor_raw=
+          if curl --fail --silent --show-error --max-time 12 --get https://flop.tensormesh.app/api/pick --data-urlencode 'flop=0.95' >"$dir/tensor-pick.json"; then
+            picked_model=$(jq -r '.model // .model_slug // empty' "$dir/tensor-pick.json")
+            picked_floor=$(jq -r '.min_escrow_flop // .minFlop // empty' "$dir/tensor-pick.json")
+            if jq -e --arg model "$picked_model" '
+              (.miner|type=="string" and test("^[1-9A-HJ-NP-Za-km-z]{47,49}$")) and
+              (.endpoint|type=="string" and test("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^[:space:]]*)?$")) and
+              ($model|test("^[a-z0-9][a-z0-9./_-]+$")) and
+              ((.min_escrow_flop // .minFlop | tostring | test("^[0-9]+([.][0-9]{1,18})?$")))
+            ' "$dir/tensor-pick.json" >/dev/null &&
+               jq -e --arg model "$picked_model" '.data[] | select(.id==$model)' "$dir/model-catalog.json" >/dev/null; then
+              tensor_floor_raw=$(python3 - "$picked_floor" <<'PYFLOOR'
+          from decimal import Decimal
+          import sys
+          value=Decimal(sys.argv[1])*Decimal(10**18)
+          if value != value.to_integral_value(): raise SystemExit(1)
+          print(int(value))
+          PYFLOOR
+              ) || tensor_floor_raw=
+              affordable=$(python3 - "$cached_balance" "$tensor_floor_raw" <<'PYAFFORD'
+          import sys
+          balance=int(sys.argv[1] or 0); floor=int(sys.argv[2] or 0)
+          print("yes" if floor>0 and balance-floor>=30_000_000_000_000_000 else "no")
+          PYAFFORD
+              )
+              if [[ "$affordable" == yes ]]; then
+                MODEL=$picked_model
+                model_hash=$(jq -er --arg model "$MODEL" '.data[] | select(.id==$model) | .["x-flop"].model_hash' "$dir/model-catalog.json")
+                tensor_pick=$(jq -c --arg model "$MODEL" '. + {model:$model}' "$dir/tensor-pick.json")
+                echo "TENSORMESH_PICK_OK miner=$(jq -r .miner <<<"$tensor_pick") model=$MODEL floor_base_units=$tensor_floor_raw"
+              else
+                echo 'TENSORMESH_PICK_OVER_BUDGET_OR_INVALID; waiting for a cheaper current offer.'
+                tensor_floor_raw=
+              fi
+            else
+              echo 'TENSORMESH_PICK_SCHEMA_OR_MODEL_REJECTED'
+            fi
+          else
+            echo 'TENSORMESH_PICK_UNAVAILABLE'
+          fi
           if [[ "$MODEL" =~ ^[a-z0-9][a-z0-9./_-]+$ ]]; then
             if curl --fail --silent --show-error --max-time 12 --get "$community_indexer/pick" \
-              --data-urlencode "model=$MODEL" --data-urlencode "flop=3.5" >"$dir/community-pick.json"; then
+              --data-urlencode "model=$MODEL" --data-urlencode "flop=0.95" >"$dir/community-pick.json"; then
               if jq -e --arg model "$MODEL" '
                 .model == $model and
                 (.miner | type == "string" and test("^[1-9A-HJ-NP-Za-km-z]{47,49}$")) and
                 (.endpoint | type == "string" and test("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^[:space:]]*)?$")) and
                 (.rpc | type == "string" and test("^wss://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$")) and
-                ((.max_flop // .min_escrow_flop | tostring | tonumber) <= 3.5)
+                ((.max_flop // .min_escrow_flop | tostring | tonumber) <= 0.95)
               ' "$dir/community-pick.json" >/dev/null; then
                 community_pick=$(jq -c . "$dir/community-pick.json")
                 community_rpc=$(jq -r '.rpc' <<<"$community_pick")
@@ -565,11 +606,13 @@ jobs:
               echo "MINER_OFFER_SCHEMA_INVALID url=$offer_indexer"
               continue
             fi
-            selected=$(jq -cer --arg model "$MODEL" --arg model_hash "$model_hash" --arg payer "$payer" --arg offer_indexer "$offer_indexer" --arg cached_balance "$cached_balance" --argjson rejected "$rejected" --argjson pick "${community_pick:-null}" '
+            selected=$(jq -cer --arg model "$MODEL" --arg model_hash "$model_hash" --arg payer "$payer" --arg offer_indexer "$offer_indexer" --arg cached_balance "$cached_balance" --argjson rejected "$rejected" --argjson pick "${community_pick:-null}" --argjson tensor_pick "${tensor_pick:-null}" '
               [.data[]
                | select((.model_slug == $model) or ((((.offer.modelHash // .offer.model_hash // "") | tostring | sub("^0x";"") | ascii_downcase) == ($model_hash | sub("^0x";"") | ascii_downcase))))
-               | (if $offer_indexer == "https://live.138-201-203-184.sslip.io" then
+               | (if $offer_indexer == "https://live.138-201-203-184.sslip.io" and $pick != null then
                     select(.offer.miner == ($pick | .miner) and .endpoint == ($pick | .endpoint))
+                  elif $offer_indexer == "https://flop.tensormesh.app" and $tensor_pick != null then
+                    select(.offer.miner == ($tensor_pick | .miner) and .endpoint == ($tensor_pick | .endpoint))
                   else . end)
                | select(.offer.miner | type == "string" and test("^[1-9A-HJ-NP-Za-km-z]{47,49}$") and . != $payer)
                | select(.offer.miner as $miner | ($rejected | index($miner)) == null)
@@ -600,6 +643,16 @@ jobs:
           MINER=$(jq -er '.miner' <<<"$selected")
           ENDPOINT=$(jq -er '.endpoint' <<<"$selected")
           escrow=$(jq -er '.minEscrow' <<<"$selected")
+          if [[ "$FLOP_INDEXER_URL" == "https://flop.tensormesh.app" && -n "$tensor_pick" && "$MINER" == "$(jq -r .miner <<<"$tensor_pick")" ]]; then
+            signed_floor=$escrow
+            if (( ${#tensor_floor_raw} > ${#signed_floor} )) || { (( ${#tensor_floor_raw} == ${#signed_floor} )) && [[ "$tensor_floor_raw" > "$signed_floor" ]]; }; then
+              escrow=$tensor_floor_raw
+            fi
+            if (( ${#escrow} > 18 )) || { (( ${#escrow} == 18 )) && [[ "$escrow" > "950000000000000000" ]]; }; then
+              echo 'TENSORMESH_ESCROW_ABOVE_PICKED_CAP; no channel opened.'
+              exit 0
+            fi
+          fi
           miner_model_hash=$(jq -er '.modelHash' <<<"$selected")
           miner_precision=$(jq -er '.precision' <<<"$selected")
           miner_enclave_key=$(jq -er '.enclaveKey' <<<"$selected")
