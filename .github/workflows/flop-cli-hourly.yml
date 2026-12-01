@@ -113,8 +113,9 @@ jobs:
                       documents.append(value)
           seconds=None
           action=''
+          code=''
           def visit(value):
-              global seconds, action
+              global seconds, action, code
               if isinstance(value, dict):
                   for key in ('retry_after_seconds','retryAfterSeconds','retry_after','retryAfter'):
                       raw=value.get(key)
@@ -127,6 +128,10 @@ jobs:
                   candidate=value.get('action')
                   if candidate in ('retry_later','fix_request','report_to_operator'):
                       action=candidate
+                  for key in ('code','error_code','reason'):
+                      candidate=value.get(key)
+                      if isinstance(candidate,str) and re.fullmatch(r'[A-Za-z0-9_-]{1,60}',candidate):
+                          code=candidate
                   for child in value.values(): visit(child)
               elif isinstance(value,list):
                   for child in value: visit(child)
@@ -145,7 +150,7 @@ jobs:
                           seconds=max(0,int((when-datetime.datetime.now(datetime.timezone.utc)).total_seconds()))
                           break
                       except Exception: pass
-          print(json.dumps({'wait':3600 if seconds is None else seconds,'action':action}))
+          print(json.dumps({'wait':3600 if seconds is None else seconds,'action':action,'code':code}))
           PYFAUCET
           }
           readonly_rpc() {
@@ -307,8 +312,9 @@ jobs:
                   wait=$(jq -er '.wait' <<<"$faucet_meta")
                   state=$(jq --argjson retry "$((now + wait))" '.retry_at = $retry' <<<"$state")
                   save
-                  action=$(jq -r '.action' <<<"$faucet_meta")
-                  case "$action" in retry_later|fix_request|report_to_operator) echo "Faucet deferred (action=$action); existing nonce retained; continuing to inference." ;; *) echo 'Faucet deferred; existing nonce retained; continuing to inference.' ;; esac
+                  action=$(jq -r '.action // ""' <<<"$faucet_meta")
+                  code=$(jq -r '.code // ""' <<<"$faucet_meta")
+                  echo "FAUCET_DEFERRED: action=${action:-unspecified} code=${code:-unspecified}; existing nonce retained; continuing to inference."
                 fi
               else
                 echo 'Faucet cooldown active; existing nonce retained; continuing to inference.'
