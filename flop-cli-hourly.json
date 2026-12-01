@@ -36,7 +36,7 @@
     "started_at": "2026-12-01T22:53:59Z",
     "outcome": "offer_exceeds_free_balance"
   },
-  "retry_at": 1796165642,
+  "retry_at": 1796165945,
   "hourly_lock": {
     "hour": "2026-12-01T21",
     "run_id": "46752959737"
@@ -44,7 +44,7 @@
   "free_balance_base_units": "528478814106023023",
   "cadence_lock": {
     "bucket": "2026-12-01T22:50",
-    "run_id": "46764404499"
+    "run_id": "safe-retry-window"
   },
   "voucher_balance_base_units": "9250000000000000000",
   "voucher_balance_block": "553752",
