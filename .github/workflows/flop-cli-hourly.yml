@@ -304,6 +304,7 @@ jobs:
           save
 
           run_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          echo "FLOP_RUN_CONTEXT id=$GITHUB_RUN_ID event=$GITHUB_EVENT_NAME branch=$GITHUB_REF"
           state=$(jq --arg id "$GITHUB_RUN_ID" --arg event "$GITHUB_EVENT_NAME" --arg at "$run_started_at" \
             '.last_run={id:$id,event:$event,started_at:$at}' <<<"$state")
           save
