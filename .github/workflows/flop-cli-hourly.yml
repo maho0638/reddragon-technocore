@@ -440,12 +440,11 @@ jobs:
               echo 'COMMUNITY_PICKER_UNAVAILABLE'
             fi
           fi
-          offer_sources=()
-          if [[ -n "$community_pick" ]]; then offer_sources+=("$community_indexer"); fi
-          offer_sources+=("$FLOP_INDEXER_URL")
+          offer_sources=("$FLOP_INDEXER_URL")
           if [[ "${FLOP_INDEXER_URL%/}" != "https://flop.tensormesh.app" ]]; then
             offer_sources+=("https://flop.tensormesh.app")
           fi
+          if [[ -n "$community_pick" ]]; then offer_sources+=("$community_indexer"); fi
           for offer_indexer in "${offer_sources[@]}"; do
             echo "PHASE miner-offers:try url=$offer_indexer"
             if ! curl --fail --silent --show-error --max-time 15 "${offer_indexer%/}/api/session-offers" >"$dir/offers.json"; then
