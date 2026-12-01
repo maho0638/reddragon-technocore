@@ -613,7 +613,7 @@ jobs:
             echo 'FILTERED_CHANNEL_PREFLIGHT_FAILED: no inference opened; existing faucet nonce preserved.'
             exit 1
           fi
-          jq -e '.ok==true and (.finalizedHead|type=="string") and (.channelCount|type=="number") and (.channels|type=="array" and length==.channelCount)' "$dir/channels.json" >/dev/null || {
+          jq -e '. as $r | $r.ok==true and ($r.finalizedHead|type=="string") and ($r.channelCount|type=="number") and ($r.channels|type=="array" and length==$r.channelCount)' "$dir/channels.json" >/dev/null || {
             preopen_rpc_unavailable
             echo 'FILTERED_CHANNEL_PREFLIGHT_SCHEMA_INVALID; no inference opened.'
             exit 1
