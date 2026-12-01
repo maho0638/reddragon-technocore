@@ -53,7 +53,7 @@ jobs:
       - name: Install the reviewed official CLI
         if: env.FLOP_ENABLED == 'true'
         shell: bash
-        run: npm install --prefix "$RUNNER_TEMP/flop-cli" --ignore-scripts --no-audit --no-fund @flop-labs/cli@0.10.4 @flop-labs/sdk@0.14.0
+        run: npm install --prefix "$RUNNER_TEMP/flop-cli" --ignore-scripts --no-audit --no-fund @flop-labs/cli@0.10.5 @flop-labs/sdk@0.14.1
       - name: Reconcile faucet or run one real task with the official CLI
         if: env.FLOP_ENABLED == 'true'
         shell: bash
@@ -466,7 +466,12 @@ jobs:
                | select(.offer.miner as $miner | ($rejected | index($miner)) == null)
                | select(.endpoint | type == "string" and test("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^[:space:]]*)?$"))
                | select(.offer.minEscrow | type == "string" and test("^[1-9][0-9]{0,29}$"))
-               | {miner:.offer.miner, endpoint, minEscrow:.offer.minEscrow}]
+               | select((.offer.modelHash // .offer.model_hash) | type == "string" and test("^(0x)?[0-9a-f]{64}$"))
+               | select(.offer.precision | type == "number" and . >= 0 and . <= 5)
+               | select((.offer.enclaveKey // .offer.enclave_key) | type == "string" and test("^(0x)?[0-9a-f]{64}$"))
+               | {miner:.offer.miner, endpoint, minEscrow:.offer.minEscrow,
+                  modelHash:(.offer.modelHash // .offer.model_hash), precision:.offer.precision,
+                  enclaveKey:(.offer.enclaveKey // .offer.enclave_key)}]
               | sort_by([(.minEscrow | length), .minEscrow])
               | unique_by(.miner + "|" + .endpoint)
               | sort_by([(.minEscrow | length), .minEscrow])
@@ -485,6 +490,9 @@ jobs:
           MINER=$(jq -er '.miner' <<<"$selected")
           ENDPOINT=$(jq -er '.endpoint' <<<"$selected")
           escrow=$(jq -er '.minEscrow' <<<"$selected")
+          miner_model_hash=$(jq -er '.modelHash' <<<"$selected")
+          miner_precision=$(jq -er '.precision' <<<"$selected")
+          miner_enclave_key=$(jq -er '.enclaveKey' <<<"$selected")
           echo "PHASE miner-offers:complete miner=$MINER endpoint=$ENDPOINT"
 
           if [[ "${offer_indexer%/}" == "$community_indexer" ]]; then
@@ -638,12 +646,70 @@ jobs:
           echo "PHASE wallet-balance:complete free_base_units=$free_raw escrow_base_units=$escrow"
 
           echo 'PHASE miner-endpoint-preflight:start'
-          status=$(curl --silent --show-error --connect-timeout 5 --max-time 10 -o "$dir/miner-info.json" -w '%{http_code}' "${ENDPOINT%/}/session/info" || true)
-          if [[ "$status" != 200 && "$status" != 401 ]]; then
-            echo "MINER_ENDPOINT_PREFLIGHT_FAILED status=${status:-transport-error}"
-            exit 1
+          if ! FLOP_MINER="$MINER" FLOP_ENDPOINT="$ENDPOINT" FLOP_MODEL="$MODEL" \
+            FLOP_OFFER_MODEL_HASH="$miner_model_hash" FLOP_OFFER_PRECISION="$miner_precision" \
+            FLOP_MINER_ENCLAVE_KEY="$miner_enclave_key" timeout 35s node --input-type=module >"$dir/miner-proof.json" 2>"$dir/miner-proof.err" <<'NODE'
+          import { pathToFileURL } from 'node:url';
+          import { createRequire } from 'node:module';
+          const root=process.env.RUNNER_TEMP+'/flop-cli/node_modules';
+          const require=createRequire(root+'/@flop-labs/sdk/package.json');
+          const {hexToU8a}=require('@polkadot/util');
+          const {decodeAddress}=require('@polkadot/util-crypto');
+          const sdk=await import(pathToFileURL(root+'/@flop-labs/sdk/dist/index.js'));
+          const expectedGenesis='0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
+          const normalize=h=>String(h||'').replace(/^0x/,'').toLowerCase();
+          try {
+            await sdk.computeChannel.ready();
+            const catalogResponse=await fetch('https://gateway.testnet.flop.network/v1/models',{signal:AbortSignal.timeout(10000)});
+            if(!catalogResponse.ok) throw new Error('model_catalog_http_'+catalogResponse.status);
+            const catalog=await catalogResponse.json();
+            const row=catalog.data?.find(x=>x.id===process.env.FLOP_MODEL), f=row?.['x-flop'];
+            if(!f || !/^(0x)?[0-9a-f]{64}$/i.test(f.model_hash||'') ||
+               !/^(0x)?[0-9a-f]{64}$/i.test(f.decode_policy_hash||'') ||
+               !f.registry_model || !f.registry_version || !f.backend_model_name)
+              throw new Error('model_identity_missing');
+            if(normalize(f.model_hash)!==normalize(process.env.FLOP_OFFER_MODEL_HASH) ||
+               Number(f.precision)!==Number(process.env.FLOP_OFFER_PRECISION))
+              throw new Error('signed_offer_model_identity_mismatch');
+            const identity={
+              requestedSlug:row.id, registryModel:f.registry_model, registryVersion:String(f.registry_version),
+              modelHash:hexToU8a(f.model_hash), precision:Number(f.precision),
+              decodePolicyHash:hexToU8a(f.decode_policy_hash), measuredRoot:hexToU8a(f.model_hash),
+              backendModelName:f.backend_model_name
+            };
+            const proof=await sdk.computeChannel.fetchProvenSessionInfo(process.env.FLOP_ENDPOINT,{
+              genesisHash:hexToU8a(expectedGenesis), account:decodeAddress(process.env.FLOP_MINER),
+              minerAddress:process.env.FLOP_MINER, enclaveKey:hexToU8a(process.env.FLOP_MINER_ENCLAVE_KEY),
+              modelIdentity:identity
+            },fetch,AbortSignal.timeout(25000),2);
+            if(!proof.ready) throw new Error('miner_not_ready');
+            process.stdout.write(JSON.stringify({ok:true,model:process.env.FLOP_MODEL,ready:true}));
+          } catch(e) {
+            console.error('MINER_PROOF_REJECTED '+String(e?.message??e).slice(0,160));
+            process.exitCode=1;
+          }
+          NODE
+          then
+            state=$(jq --arg key "$candidate_key" --arg id "$id" --arg prompt "$TASK" --arg miner "$MINER" '
+              .phase="idle" | .last_run.outcome="miner_endpoint_proof_unavailable" |
+              .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miner:$miner} |
+              del(.task,.task_key,.task_prompt,.channel,.diagnostic,.attempt)
+            ' <<<"$state")
+            save
+            echo "SAFE_PREOPEN_RETRY: miner endpoint proof failed; task queued for another current offer (miner=$MINER)."
+            exit 0
           fi
-          echo "PHASE miner-endpoint-preflight:complete status=$status"
+          jq -e '.ok==true and .ready==true and .model==$ENV.FLOP_MODEL' "$dir/miner-proof.json" >/dev/null || {
+            state=$(jq --arg key "$candidate_key" --arg id "$id" --arg prompt "$TASK" --arg miner "$MINER" '
+              .phase="idle" | .last_run.outcome="miner_endpoint_proof_schema_invalid" |
+              .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miner:$miner} |
+              del(.task,.task_key,.task_prompt,.channel,.diagnostic,.attempt)
+            ' <<<"$state")
+            save
+            echo "SAFE_PREOPEN_RETRY: miner proof result was invalid; no channel opened (miner=$MINER)."
+            exit 0
+          }
+          echo "PHASE miner-endpoint-preflight:complete cryptographic_proof=verified model=$MODEL"
 
           # CLI uses the discovered offer's miner and endpoint; --via offer
           # requires that live signed offer and never falls back to force-open.
