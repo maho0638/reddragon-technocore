@@ -228,7 +228,7 @@ jobs:
                 miner=$(jq -er '.attempt.miner' <<<"$state")
                 state=$(jq --arg tx "$tx" --arg miner "$miner" --arg key "$(jq -r '.task_key' <<<"$state")" --arg id "$(jq -r '.task' <<<"$state")" --arg prompt "$(jq -r '.task_prompt' <<<"$state")" '
                   .phase="idle" | .reconciliations=((.reconciliations // []) + [{task:.task,outcome:"finalized_refund",channel:.channel,tx:$tx,miner:$miner}]) |
-                  .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miner:$miner} | del(.task,.task_prompt,.task_key,.channel,.diagnostic,.attempt)
+                  .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miners:(((.retry_task.exclude_miners // []) + [(.retry_task.exclude_miner // empty)] + [$miner]) | map(select(type=="string")) | unique)} | del(.task,.task_prompt,.task_key,.channel,.diagnostic,.attempt)
                 ' <<<"$state")
                 save
                 echo "RECONCILIATION_CONFIRMED_REFUND tx=$tx; exact useful task queued for another miner"
@@ -415,7 +415,7 @@ jobs:
 
 
           echo "PHASE miner-offers:fetch primary=$FLOP_INDEXER_URL model=$MODEL"
-          rejected=$(jq -c 'if .retry_task.exclude_miner then [.retry_task.exclude_miner] else [] end' <<<"$state")
+          rejected=$(jq -c '[.retry_task.exclude_miners[]?, .retry_task.exclude_miner?] | map(select(type=="string")) | unique' <<<"$state")
           selected=
           community_indexer=https://live.138-201-203-184.sslip.io
           community_pick=
@@ -574,7 +574,7 @@ jobs:
           if (( ${#free_raw} < ${#escrow} )) || { (( ${#free_raw} == ${#escrow} )) && [[ "$free_raw" < "$escrow" ]]; }; then
             state=$(jq --arg key "$candidate_key" --arg id "$id" --arg prompt "$TASK" --arg miner "$MINER" '
               .phase="idle" | .last_run.outcome="offer_exceeds_free_balance" |
-              .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miner:$miner} |
+              .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miners:(((.retry_task.exclude_miners // []) + [(.retry_task.exclude_miner // empty)] + [$miner]) | map(select(type=="string")) | unique)} |
               del(.task,.task_key,.task_prompt,.channel,.attempt,.diagnostic)
             ' <<<"$state")
             save
@@ -630,7 +630,7 @@ jobs:
           then
             state=$(jq --arg key "$candidate_key" --arg id "$id" --arg prompt "$TASK" --arg miner "$MINER" '
               .phase="idle" | .last_run.outcome="miner_endpoint_proof_unavailable" |
-              .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miner:$miner} |
+              .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miners:(((.retry_task.exclude_miners // []) + [(.retry_task.exclude_miner // empty)] + [$miner]) | map(select(type=="string")) | unique)} |
               del(.task,.task_key,.task_prompt,.channel,.diagnostic,.attempt)
             ' <<<"$state")
             save
@@ -640,7 +640,7 @@ jobs:
           jq -e --arg model "$MODEL" '.ok==true and .ready==true and .model==$model' "$dir/miner-proof.json" >/dev/null || {
             state=$(jq --arg key "$candidate_key" --arg id "$id" --arg prompt "$TASK" --arg miner "$MINER" '
               .phase="idle" | .last_run.outcome="miner_endpoint_proof_schema_invalid" |
-              .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miner:$miner} |
+              .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miners:(((.retry_task.exclude_miners // []) + [(.retry_task.exclude_miner // empty)] + [$miner]) | map(select(type=="string")) | unique)} |
               del(.task,.task_key,.task_prompt,.channel,.diagnostic,.attempt)
             ' <<<"$state")
             save
@@ -683,7 +683,7 @@ jobs:
             if [[ "$code" == NO_LIVE_SIGNED_OFFER || "$code" == MODEL_IDENTITY_UNRESOLVED || "$code" == MINER_SESSION_AUTH_UNAVAILABLE ]]; then
               state=$(jq --arg key "$(jq -r '.task_key' <<<"$state")" --arg id "$(jq -r '.task' <<<"$state")" \
                 --arg prompt "$(jq -r '.task_prompt' <<<"$state")" --arg miner "$MINER" '
-                .phase="idle" | .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miner:$miner} |
+                .phase="idle" | .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miners:(((.retry_task.exclude_miners // []) + [(.retry_task.exclude_miner // empty)] + [$miner]) | map(select(type=="string")) | unique)} |
                 del(.task,.task_key,.task_prompt,.channel,.diagnostic,.attempt)
               ' <<<"$state")
               save
