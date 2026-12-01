@@ -771,6 +771,11 @@ jobs:
           MINER=$(jq -er '.miner' <<<"$selected")
           ENDPOINT=$(jq -er '.endpoint' <<<"$selected")
           escrow=$(jq -er '.minEscrow' <<<"$selected")
+          minimum_inference_escrow=500000000000000000
+          if (( ${#escrow} < ${#minimum_inference_escrow} )) || { (( ${#escrow} == ${#minimum_inference_escrow} )) && [[ "$escrow" < "$minimum_inference_escrow" ]]; }; then
+            escrow=$minimum_inference_escrow
+            echo 'INFERENCE_ESCROW_FLOOR_APPLIED base_units=500000000000000000'
+          fi
           if [[ "$FLOP_INDEXER_URL" == "https://flop.tensormesh.app" && -n "$tensor_pick" && "$MINER" == "$(jq -r .miner <<<"$tensor_pick")" ]]; then
             signed_floor=$escrow
             if (( ${#tensor_floor_raw} > ${#signed_floor} )) || { (( ${#tensor_floor_raw} == ${#signed_floor} )) && [[ "$tensor_floor_raw" > "$signed_floor" ]]; }; then
