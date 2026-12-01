@@ -687,7 +687,7 @@ jobs:
           padded="$padded$escrow"
           amount="0.${padded: -18}"
           if (( ${#escrow} > 18 )); then amount="${escrow:0:-18}.${escrow: -18}"; fi
-          state=$(jq --arg id "$id" --arg key "$candidate_key" --arg prompt "$TASK" --arg run "$GITHUB_RUN_ID" --arg miner "$MINER" --arg endpoint "$ENDPOINT" --arg escrow "$amount" '
+          state=$(jq --arg id "$id" --arg key "$candidate_key" --arg prompt "$TASK" --arg run "$GITHUB_RUN_ID" --arg miner "$MINER" --arg endpoint "$ENDPOINT" --arg escrow "$amount" --arg rpc_url "$rpc_url" '
             .phase = "inference-pending" | .task = $id |
             .task_key = $key | .task_prompt = $prompt |
             .attempt = {run_id:$run, miner:$miner, endpoint:$endpoint, escrow_flop:$escrow, rpc_url:$rpc_url}
