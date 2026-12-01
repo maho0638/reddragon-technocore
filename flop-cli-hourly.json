@@ -29,7 +29,7 @@
   },
   "retry_at": 1796161444,
   "hourly_lock": {
-    "hour": "2026-12-01T21",
+    "hour": "2026-12-01T20",
     "run_id": "46751995222"
   },
   "retry_task": {
@@ -41,5 +41,6 @@
       "5CJYbp8DC2MBFX1FWNR9x3GnJGDeQ1Jx9Ej4jgT2dj9pCeZp",
       "5GdiJAZLRpB4Ps3N8XsXCALwLgyrsSb5beV9xuZQsKevZmA3"
     ]
-  }
+  },
+  "free_balance_base_units": "1292766970250469285"
 }
