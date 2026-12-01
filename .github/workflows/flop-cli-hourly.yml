@@ -189,7 +189,7 @@ jobs:
               if [[ -z "$channel" && "$tx_hint" =~ ^0x[a-f0-9]{64}$ ]]; then
                 if curl --fail --silent --show-error --max-time 15 "https://testnet.flopscan.io/api/transactions/$tx_hint" >"$dir/open-tx.json" && \
                   jq -e --arg tx "$tx_hint" '(.observationHead == "finalized") and (.hash // .txHash // .tx_hash) == $tx and (.success == true)' "$dir/open-tx.json" >/dev/null; then
-                  channel=$(jq -er '[.events[]? | select((.section|ascii_downcase)=="computechannel" and ((.method|ascii_downcase)=="channelopened" or (.method|ascii_downcase)=="forceopenrequested")) | (.data.channelId // .data.channel_id)] | last // empty' "$dir/open-tx.json") || channel=
+                  channel=$(jq -er '[.events[]? | select((.section|ascii_downcase)=="computechannel" and ((.data.channelId // .data.channel_id) != null)) | (.data.channelId // .data.channel_id)] | last // empty' "$dir/open-tx.json") || channel=
                   if [[ -n "$channel" ]]; then state=$(jq --arg channel "$channel" '.channel=$channel' <<<"$state"); save; fi
                 fi
               fi
@@ -631,13 +631,43 @@ jobs:
           fi
           tx=$(jq -er 'select(.cooperative == true and .verified_turns > 0 and (.reply | length > 0)) |
             .settle_tx | select(test("^0x[a-f0-9]{64}$"))' "$dir/result.json")
+          channel=$(jq -er '.channel // .channelId // .channel_id // empty' "$dir/result.json") || channel=
+          if [[ ! "$tx" =~ ^0x[a-f0-9]{64}$ ]]; then
+            echo 'SETTLEMENT_TX_INVALID; preserving inference-pending state.'
+            exit 0
+          fi
+          state=$(jq --arg channel "$channel" --arg tx "$tx" '
+            .phase="inference-pending" |
+            if ($channel|length)>0 then .channel=$channel else . end |
+            .diagnostic={tx_hint:$tx,code:"SETTLEMENT_FINALITY_PENDING"}
+          ' <<<"$state")
+          save
+          if [[ -z "$channel" ]]; then
+            echo 'SETTLEMENT_FINALITY_PENDING: channel ID missing from CLI result; state retained for explorer reconciliation.'
+            exit 0
+          fi
+          if ! curl --fail --silent --show-error --max-time 15 "https://testnet.flopscan.io/api/transactions/$tx" >"$dir/settlement-tx.json" || \
+             ! jq -e --arg tx "$tx" '(.observationHead=="finalized") and (.hash // .txHash // .tx_hash)==$tx and (.success==true)' "$dir/settlement-tx.json" >/dev/null; then
+            echo 'SETTLEMENT_FINALITY_PENDING: explorer has not confirmed finalized successful transaction; task remains pending.'
+            exit 0
+          fi
+          if ! curl --fail --silent --show-error --max-time 15 "https://testnet.flopscan.io/api/compute-channels/$channel" >"$dir/settled-channel.json" || \
+             ! jq -e --arg channel "$channel" --arg tx "$tx" '
+               .observationHead=="finalized" and (.channelId // .channel_id)==$channel and
+               ((.status|ascii_downcase)=="settled") and ((.paymentStatus|ascii_downcase)=="paid") and
+               ((.minerPaid // "0")|tonumber)>0 and ((.aggregateGn // "0")|tonumber)>0 and
+               (.settlementTx // .settlement_tx)==$tx
+             ' "$dir/settled-channel.json" >/dev/null; then
+            echo 'SETTLEMENT_FINALITY_PENDING: finalized paid channel not proven; task remains pending.'
+            exit 0
+          fi
           nonce=$(jq -r '.nonce // empty' <<<"$state")
           if [[ -z "$nonce" ]]; then nonce=$(date +%s%3N); fi
           state=$(jq --arg id "$id" --arg tx "$tx" --arg nonce "$nonce" '
             .tasks += [$id] | .phase = "faucet" | .settlement_tx = $tx | .nonce = $nonce | del(.task,.task_key,.task_prompt,.channel,.attempt,.diagnostic,.retry_task)
           ' <<<"$state")
           save
-          echo "Verified inference settled: $tx"
+          echo "FINALIZED_PAID_CHANNEL_VERIFIED tx=$tx channel=$channel"
           if [[ "$release_note" == true ]]; then
             {
               printf '## FLOP operations summary\n\n<pre>\n'
