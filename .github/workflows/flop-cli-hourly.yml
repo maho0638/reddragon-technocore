@@ -599,6 +599,12 @@ jobs:
                 echo "MINER_OFFER_FETCH_UNAVAILABLE url=$offer_indexer"
                 continue
               fi
+            elif [[ "$offer_indexer" == "https://flop.tensormesh.app" && -n "$tensor_pick" ]]; then
+              if ! curl --fail --silent --show-error --max-time 15 --get "${offer_indexer%/}/api/session-offers" \
+                --data-urlencode "miner=$(jq -r .miner <<<"$tensor_pick")" --data-urlencode "model=$model_hash" --data-urlencode 'limit=100' >"$dir/offers.json"; then
+                echo "MINER_OFFER_FETCH_UNAVAILABLE url=$offer_indexer"
+                continue
+              fi
             elif ! curl --fail --silent --show-error --max-time 15 "${offer_indexer%/}/api/session-offers" >"$dir/offers.json"; then
               echo "MINER_OFFER_FETCH_UNAVAILABLE url=$offer_indexer"
               continue
