@@ -73,6 +73,59 @@ jobs:
             state_blob_sha=$(gh api --method PUT "$path" "${args[@]}" --jq .content.sha)
             [[ "$state_blob_sha" =~ ^[a-f0-9]{40}$ ]]
           }
+          faucet_retry_metadata() {
+            python3 - "$@" <<'PYFAUCET'
+          import datetime, email.utils, json, pathlib, re, sys
+          documents=[]
+          for name in sys.argv[1:]:
+              try:
+                  raw=pathlib.Path(name).read_text(errors='replace')
+              except OSError:
+                  continue
+              for candidate in (raw, *raw.splitlines()):
+                  try:
+                      value=json.loads(candidate)
+                  except Exception:
+                      continue
+                  if isinstance(value, (dict,list)):
+                      documents.append(value)
+          seconds=None
+          action=''
+          def visit(value):
+              global seconds, action
+              if isinstance(value, dict):
+                  for key in ('retry_after_seconds','retryAfterSeconds','retry_after','retryAfter'):
+                      raw=value.get(key)
+                      try:
+                          number=int(raw)
+                      except (TypeError,ValueError):
+                          continue
+                      if 0 <= number <= 31536000:
+                          seconds=number
+                  candidate=value.get('action')
+                  if candidate in ('retry_later','fix_request','report_to_operator'):
+                      action=candidate
+                  for child in value.values(): visit(child)
+              elif isinstance(value,list):
+                  for child in value: visit(child)
+          for document in documents: visit(document)
+          if seconds is None:
+              for name in sys.argv[1:]:
+                  try: raw=pathlib.Path(name).read_text(errors='replace')
+                  except OSError: continue
+                  match=re.search(r'(?im)^retry-after:\s*(\d+)\s*$',raw)
+                  if match:
+                      seconds=int(match.group(1)); break
+                  match=re.search(r'(?im)^retry-after:\s*(.+?)\s*$',raw)
+                  if match:
+                      try:
+                          when=email.utils.parsedate_to_datetime(match.group(1))
+                          seconds=max(0,int((when-datetime.datetime.now(datetime.timezone.utc)).total_seconds()))
+                          break
+                      except Exception: pass
+          print(json.dumps({'wait':3600 if seconds is None else seconds,'action':action}))
+          PYFAUCET
+          }
           phase=$(jq -er '.phase' <<<"$state")
           case "$phase" in
             inference-pending)
@@ -187,16 +240,18 @@ jobs:
                     save
                     echo "Faucet finalized: $tx"
                   else
-                    wait=$(jq -ser 'last | .retry_after_seconds // .retryAfterSeconds // .retry_after // 3600 | select(type == "number" and . >= 0 and . <= 604800 and . == floor)' "$dir/faucet.json" 2>/dev/null) || wait=3600
+                    faucet_meta=$(faucet_retry_metadata "$dir/faucet.json" "$dir/faucet.err")
+                    wait=$(jq -er '.wait' <<<"$faucet_meta")
                     state=$(jq --argjson retry "$((now + wait))" '.retry_at = $retry' <<<"$state")
                     save
                     echo 'Faucet claim not finalized; the existing nonce is retained and inference may use the confirmed wallet balance.'
                   fi
                 else
-                  wait=$(jq -ser 'last | .retry_after_seconds // .retryAfterSeconds // .retry_after // 3600 | select(type == "number" and . >= 0 and . <= 604800 and . == floor)' "$dir/faucet.json" "$dir/faucet.err" 2>/dev/null) || wait=3600
+                  faucet_meta=$(faucet_retry_metadata "$dir/faucet.json" "$dir/faucet.err")
+                  wait=$(jq -er '.wait' <<<"$faucet_meta")
                   state=$(jq --argjson retry "$((now + wait))" '.retry_at = $retry' <<<"$state")
                   save
-                  action=$(jq -er '.action // empty' "$dir/faucet.json" 2>/dev/null || jq -er '.action // empty' "$dir/faucet.err" 2>/dev/null || true)
+                  action=$(jq -r '.action' <<<"$faucet_meta")
                   case "$action" in retry_later|fix_request|report_to_operator) echo "Faucet deferred (action=$action); existing nonce retained; continuing to inference." ;; *) echo 'Faucet deferred; existing nonce retained; continuing to inference.' ;; esac
                 fi
               else
