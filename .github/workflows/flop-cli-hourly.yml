@@ -210,20 +210,20 @@ jobs:
             const headHash=await api.rpc.chain.getFinalizedHead();
             const head=Number(BigInt((await api.rpc.chain.getHeader(headHash)).number.toString()));
             const floor=Math.max(0,head-256), target=process.env.FLOP_RECONCILE_TX.toLowerCase();
-            let found=null;
+            let found=null, checked=0, failed=0;
             for(let end=head; end>=floor && !found; end-=16) {
               const heights=Array.from({length:Math.min(16,end-floor+1)},(_,i)=>end-i);
               const rows=await Promise.all(heights.map(async height=>{
                 try {
                   const hash=await api.rpc.chain.getBlockHash(height);
-                  const block=await api.rpc.chain.getBlock(hash);
+                  const block=await api.rpc.chain.getBlock(hash); checked++;
                   const idx=block.block.extrinsics.findIndex(x=>x.hash.toHex().toLowerCase()===target);
                   return idx<0?null:{height,hash:hash.toHex(),block,idx};
-                } catch { return null; }
+                } catch { failed++; return null; }
               }));
               found=rows.find(Boolean)||null;
             }
-            let result={finalized_head:head,found:false};
+            let result={finalized_head:head,found:false,blocks_checked:checked,block_read_failures:failed};
             if(found) {
               const atBlock=await api.at(found.hash);
               const records=await atBlock.query.system.events();
@@ -240,7 +240,7 @@ jobs:
               const balance=asset.isSome?asset.unwrap().balance.toString():'0';
               const before=BigInt(process.env.FLOP_VOUCHER_BEFORE);
               const delta=BigInt(balance)-before;
-              result={finalized_head:head,found:true,block:found.height,tx:target,extrinsic_index:found.idx,has_success:hasSuccess,settled_event:settled,channel:process.env.FLOP_RECONCILE_CHANNEL,payer,channel_state:channelState,events,balance_base_units:balance,voucher_delta_base_units:delta.toString(),verified:hasSuccess&&settled&&payer===process.env.FLOP_VOUCHER_ACCOUNT&&delta>0n};
+              result={finalized_head:head,found:true,block:found.height,tx:target,extrinsic_index:found.idx,has_success:hasSuccess,settled_event:settled,channel:process.env.FLOP_RECONCILE_CHANNEL,payer,channel_state:channelState,events,balance_base_units:balance,voucher_delta_base_units:delta.toString(),verified:hasSuccess&&settled&&payer===process.env.FLOP_VOUCHER_ACCOUNT&&delta>0n,blocks_checked:checked,block_read_failures:failed};
             }
             process.stdout.write(JSON.stringify(result));
           } finally { await api.disconnect(); }
@@ -309,7 +309,7 @@ jobs:
               tx_hint=$(jq -er '.diagnostic.tx_hint // empty' <<<"$state") || tx_hint=
               voucher_before=$(jq -er '.voucher_balance_base_units // "0"' <<<"$state")
               if [[ -n "$channel" && "$tx_hint" =~ ^0x[a-f0-9]{64}$ ]] && direct_settlement_snapshot "$dir/direct-settlement.json" "$channel" "$tx_hint" "$voucher_before"; then
-                echo "DIRECT_RECONCILIATION_SNAPSHOT $(jq -c '{finalized_head,found,block,tx,extrinsic_index,has_success,settled_event,channel,payer,channel_state,balance_base_units,voucher_delta_base_units,verified,events}' "$dir/direct-settlement.json")"
+                echo "DIRECT_RECONCILIATION_SNAPSHOT $(jq -c '{finalized_head,found,blocks_checked,block_read_failures,block,tx,extrinsic_index,has_success,settled_event,channel,payer,channel_state,balance_base_units,voucher_delta_base_units,verified,events}' "$dir/direct-settlement.json")"
                 if jq -e '.verified==true' "$dir/direct-settlement.json" >/dev/null; then
                   tx=$(jq -er '.tx' "$dir/direct-settlement.json")
                   delta=$(jq -er '.voucher_delta_base_units' "$dir/direct-settlement.json")
