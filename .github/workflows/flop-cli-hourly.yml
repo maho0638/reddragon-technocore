@@ -212,6 +212,66 @@ jobs:
           print(int(sys.argv[2])-int(sys.argv[1]))
           PYDELTA
           }
+          nonce_snapshot() {
+            local target=$1
+            if ! FLOP_SCAN_PAYER="$payer" timeout 60s node --input-type=module >"$target.tmp" 2>"$target.err" <<'NODE'
+          import { pathToFileURL } from 'node:url';
+          const sdk=await import(pathToFileURL(process.env.RUNNER_TEMP+'/flop-cli/node_modules/@flop-labs/sdk/dist/index.js'));
+          const expected='0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
+          const base='http://19de86g6ehfgldkkda4064igi4.ingress.cpu.dal.aes.akash.pub';
+          const connected=[];
+          try {
+            const response=await fetch(base+'/v1/network/rpc-nodes',{signal:AbortSignal.timeout(10000),headers:{accept:'application/json'}});
+            if(!response.ok) throw new Error('rpc_nodes_http_'+response.status);
+            const document=await response.json(), urls=new Set();
+            const collect=value=>{
+              if(typeof value==='string' && /^wss?:\\/\\//i.test(value)) urls.add(value);
+              else if(Array.isArray(value)) value.forEach(collect);
+              else if(value && typeof value==='object') Object.values(value).forEach(collect);
+            };
+            collect(document);
+            const hosts=new Set(), candidates=[];
+            for(const url of urls) { try { const host=new URL(url).host; if(!hosts.has(host)){hosts.add(host);candidates.push(url);} } catch {} }
+            const results=await Promise.all(candidates.slice(0,4).map(async url=>{
+              try {
+                const api=await sdk.connectFlopApi(url,undefined,{expectedGenesisHash:expected});
+                connected.push(api);
+                const finalized=await api.rpc.chain.getFinalizedHead();
+                const height=Number(BigInt((await api.rpc.chain.getHeader(finalized)).number.toString()));
+                const at=await api.at(finalized);
+                const account=await at.query.system.account(process.env.FLOP_SCAN_PAYER);
+                const pool=await api.rpc.system.accountNextIndex(process.env.FLOP_SCAN_PAYER);
+                return {api,url,host:new URL(url).host,height,finalized_hash:finalized.toHex(),
+                  finalized_nonce:account.nonce.toString(),pool_nonce:pool.toString()};
+              } catch(e) { return {error:String(e?.message??e).slice(0,120)}; }
+            }));
+            const nodes=results.filter(x=>x.api);
+            let proof={safe:false,reason:'no_independent_rpc_pair',observations:nodes.map(({api,...x})=>x)};
+            for(let i=0;i<nodes.length && !proof.safe;i++) for(let j=i+1;j<nodes.length && !proof.safe;j++) {
+              if(nodes[i].host===nodes[j].host) continue;
+              const common=Math.min(nodes[i].height,nodes[j].height);
+              const [a,b]=await Promise.all([nodes[i].api.rpc.chain.getBlockHash(common),nodes[j].api.rpc.chain.getBlockHash(common)]);
+              if(a.toHex()!==b.toHex()) continue;
+              if(nodes[i].finalized_nonce!==nodes[i].pool_nonce || nodes[j].finalized_nonce!==nodes[j].pool_nonce ||
+                 nodes[i].finalized_nonce!==nodes[j].finalized_nonce) continue;
+              proof={safe:true,common_finalized_height:common,common_finalized_hash:a.toHex(),
+                finalized_nonce:nodes[i].finalized_nonce,observations:nodes.map(({api,...x})=>x)};
+            }
+            process.stdout.write(JSON.stringify(proof));
+          } catch(e) {
+            process.stdout.write(JSON.stringify({safe:false,reason:String(e?.message??e).slice(0,160)}));
+          } finally { await Promise.allSettled(connected.map(api=>api.disconnect())); }
+          NODE
+            then
+              rm -f "$target.tmp"
+              return 1
+            fi
+            if ! jq -e 'type=="object" and (.safe|type=="boolean")' "$target.tmp" >/dev/null; then
+              rm -f "$target.tmp"
+              return 1
+            fi
+            mv "$target.tmp" "$target"
+          }
           direct_settlement_snapshot() {
             local target=$1 channel=$2 tx=$3 before=$4
             if ! FLOP_VOUCHER_ACCOUNT="$payer" FLOP_RECONCILE_CHANNEL="$channel" FLOP_RECONCILE_TX="$tx" FLOP_VOUCHER_BEFORE="$before" timeout 50s node --input-type=module >"$target.tmp" 2>"$target.err" <<'NODE'
@@ -527,6 +587,41 @@ jobs:
               tx_hint=$(jq -er '.diagnostic.tx_hint // empty' <<<"$state") || tx_hint=
               voucher_before=$(jq -er '.voucher_balance_base_units // "0"' <<<"$state")
               if [[ -z "$channel" && -z "$tx_hint" ]]; then
+                pending_run=$(jq -er '.attempt.run_id | tostring' <<<"$state")
+                pending_miner=$(jq -er '.attempt.miner' <<<"$state")
+                if jq -e --arg run "$pending_run" --arg miner "$pending_miner" '
+                  .prior_complete_channel_scan.attempt_run_id==$run and
+                  .prior_complete_channel_scan.miner==$miner and
+                  .prior_complete_channel_scan.complete==true and
+                  .prior_complete_channel_scan.latest==null
+                ' <<<"$state" >/dev/null; then
+                  if ! nonce_snapshot "$dir/nonce-reconciliation.json" ||
+                     ! jq -e '.safe==true' "$dir/nonce-reconciliation.json" >/dev/null; then
+                    echo "PENDING_ATTEMPT_RETAINED: historical complete scan matches this attempt, but current independent RPC nonce proof is unavailable or unresolved."
+                    exit 0
+                  fi
+                  created_at=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$pending_run" --jq .created_at 2>/dev/null || true)
+                  created_epoch=$(date -d "$created_at" +%s 2>/dev/null || echo 0)
+                  age_seconds=$(( $(date -u +%s) - created_epoch ))
+                  queue_matches=$(jq -e '(.retry_task.id // .task) == .task and (.retry_task.key // .task_key) == .task_key and (.task_prompt|type=="string")' <<<"$state" >/dev/null && echo true || echo false)
+                  if (( created_epoch > 0 && age_seconds >= 7200 )) && [[ "$queue_matches" == true ]]; then
+                    scan_proof=$(jq -c '.prior_complete_channel_scan' <<<"$state")
+                    nonce_proof=$(jq -c . "$dir/nonce-reconciliation.json")
+                    state=$(jq --arg miner "$pending_miner" --argjson scan "$scan_proof" --argjson nonce "$nonce_proof" --argjson age "$age_seconds" '
+                      .retry_task=((.retry_task // {key:.task_key,id:.task,prompt:.task_prompt,exclude_miners:[]}) |
+                        .exclude_miners=(((.exclude_miners // []) + [$miner]) | map(select(type=="string")) | unique)) |
+                      .phase="faucet" |
+                      .last_run.outcome="no_finalized_channel_and_independent_rpc_nonces_clear" |
+                      .last_run.reconciliation_proof={attempt_age_seconds:$age,scan:$scan,current_nonce:$nonce} |
+                      del(.task,.task_key,.task_prompt,.channel,.diagnostic,.attempt,.prior_complete_channel_scan)
+                    ' <<<"$state")
+                    save
+                    echo "PENDING_ATTEMPT_RELEASED_WITH_PROOF: complete historical finalized scan and current independent RPC pool nonces clear; old miner excluded; faucet nonce preserved."
+                  else
+                    echo "PENDING_ATTEMPT_RETAINED: proof exists, but attempt age or queued-task consistency check failed; age_seconds=$age_seconds."
+                  fi
+                  exit 0
+                fi
                 prior_opened=$(jq -er '.last_verified_channel_opened_at // "0"' <<<"$state")
                 if ! scan_latest_payer_channel "$dir/recent-channels.json"; then
                   echo 'CHANNEL_DISCOVERY_WAIT: finalized payer channel scan unavailable; pending state retained.'
