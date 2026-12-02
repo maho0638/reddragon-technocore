@@ -225,7 +225,7 @@ jobs:
             if(!response.ok) throw new Error('rpc_nodes_http_'+response.status);
             const document=await response.json(), urls=new Set();
             const collect=value=>{
-              if(typeof value==='string' && /^wss?:\\/\\//i.test(value)) urls.add(value);
+              if(typeof value==='string' && /^wss?:\/\//i.test(value)) urls.add(value);
               else if(Array.isArray(value)) value.forEach(collect);
               else if(value && typeof value==='object') Object.values(value).forEach(collect);
             };
