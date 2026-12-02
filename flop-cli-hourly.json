@@ -1,5 +1,5 @@
 {
-  "phase": "inference-pending",
+  "phase": "reconciliation-hold",
   "tasks": [
     "247e1898bd45eb095b9e01f895fb3467d869cfa552a12a34c28a3c2bc92c9397",
     "6e609bc4a8ff6a122c3ae9ed06f2f53a578246962efcdac759ec6f9529e4fbca",
@@ -80,5 +80,6 @@
     "tx_hint": "",
     "code": "CLI_FAILURE_UNCLASSIFIED"
   },
-  "last_verified_channel_opened_at": 552318
+  "last_verified_channel_opened_at": 552318,
+  "recovery_pause": "temporary guard for stale workflow 46852481271; restore inference-pending after it stops"
 }
