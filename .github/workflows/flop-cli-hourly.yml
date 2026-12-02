@@ -54,8 +54,9 @@ jobs:
           fi
       - name: Install the reviewed official CLI
         if: env.FLOP_ENABLED == 'true'
+        timeout-minutes: 5
         shell: bash
-        run: npm install --prefix "$RUNNER_TEMP/flop-cli" --ignore-scripts --no-audit --no-fund @flop-labs/cli@0.10.5 @flop-labs/sdk@0.14.1
+        run: npm_config_fetch_retries=2 npm_config_fetch_timeout=90000 timeout 4m npm install --prefix "$RUNNER_TEMP/flop-cli" --ignore-scripts --no-audit --no-fund @flop-labs/cli@0.10.5 @flop-labs/sdk@0.14.1
       - name: Reconcile faucet or run one real task with the official CLI
         if: env.FLOP_ENABLED == 'true'
         shell: bash
@@ -303,7 +304,7 @@ jobs:
             fi
             mv "$target.normalized" "$target"
             rm -f "$target.tmp"
-            if jq -e '.latest == null or .count == 0' "$target" >/dev/null; then
+            if jq -e '.latest == null' "$target" >/dev/null; then
               pending_miner=$(jq -er '.attempt.miner' <<<"$state")
               if FLOP_SCAN_PAYER="$payer" FLOP_SCAN_MINER="$pending_miner" timeout 150s node --input-type=module >"$target.pages" 2>"$target.pages.err" <<'NODE'
           import { pathToFileURL } from 'node:url';
@@ -336,7 +337,7 @@ jobs:
           } finally { await api.disconnect(); }
           NODE
               then
-                if jq -e '.latest.channel | type=="string" and test("^0x[0-9a-f]{64}$")' "$target.pages" >/dev/null; then
+                if jq -e '(.complete == true) and (.latest.channel | type=="string" and test("^0x[0-9a-f]{64}$"))' "$target.pages" >/dev/null; then
                   mv "$target.pages" "$target"
                   echo "CHANNEL_PAGED_SCAN_MATCH channel=$(jq -r '.latest.channel' "$target") opened_at=$(jq -r '.latest.opened_at' "$target")"
                 else
@@ -424,14 +425,7 @@ jobs:
                   echo "CHANNEL_LIST_EMPTY_NOT_PROOF: no candidate for miner=$(jq -r '.attempt.miner' <<<"$state"); pending state retained."
                   exit 0
                 else
-                  miner=$(jq -er '.attempt.miner' <<<"$state")
-                  state=$(jq --arg miner "$miner" '
-                    .phase="idle" | .last_run.outcome="no_new_finalized_channel_after_cli_failure" |
-                    .retry_task={key:.task_key,id:.task,prompt:.task_prompt,exclude_miners:(((.retry_task.exclude_miners // []) + [(.retry_task.exclude_miner // empty)] + [$miner]) | map(select(type=="string")) | unique)} |
-                    del(.task,.task_key,.task_prompt,.channel,.diagnostic,.attempt)
-                  ' <<<"$state")
-                  save
-                  echo "SAFE_PREOPEN_RETRY: no new finalized channel after CLI failure; miner=$miner excluded and task requeued."
+                  echo "CHANNEL_CANDIDATE_NOT_NEW: prior opened block=$(jq -r '.opened_at' <<<"$discovered"), baseline=$prior_opened; pending state retained and no inference retry."
                   exit 0
                 fi
               fi
