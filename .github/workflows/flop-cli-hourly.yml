@@ -325,7 +325,7 @@ jobs:
             const headHash=await api.rpc.chain.getFinalizedHead();
             const head=Number((await api.rpc.chain.getHeader(headHash)).number.toString());
             const at=await api.at(headHash);
-            const pageSize=200, maxPages=300, matches=[];
+            const pageSize=1000, maxPages=300, matches=[];
             let cursor, pages=0, rows=0, complete=false;
             while(pages<maxPages) {
               const page=await at.query.computeChannel.channels.entriesPaged({args:[],pageSize,startKey:cursor});
