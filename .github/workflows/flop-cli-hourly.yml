@@ -334,7 +334,7 @@ jobs:
               const hint=await fetch('http://19de86g6ehfgldkkda4064igi4.ingress.cpu.dal.aes.akash.pub/v1/sessions/miners/'+encodeURIComponent(process.env.FLOP_SCAN_MINER)+'?hours=48',{signal:controller,headers:{accept:'application/json'}});
               if(hint.ok) {
                 const body=await hint.json();
-                const ids=[...new Set([...JSON.stringify(body).matchAll(/"(?:channelId|channel_id|channel)"\\s*:\\s*"(0x[0-9a-f]{64})"/gi)].map(m=>m[1].toLowerCase()))].slice(0,128);
+                const ids=[...new Set([...JSON.stringify(body).matchAll(/"(?:channelId|channel_id|channel)"\s*:\s*"(0x[0-9a-f]{64})"/gi)].map(m=>m[1].toLowerCase()))].slice(0,128);
                 for(const id of ids) {
                   const stored=await at.query.computeChannel.channels(id);
                   if(!stored.isSome) continue;
