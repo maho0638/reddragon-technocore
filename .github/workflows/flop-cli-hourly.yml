@@ -327,7 +327,7 @@ jobs:
             const pageSize=200, maxPages=300, matches=[];
             let cursor, pages=0, rows=0, complete=false;
             while(pages<maxPages) {
-              const page=await at.query.computeChannel.channels.entriesPaged(pageSize,cursor);
+              const page=await at.query.computeChannel.channels.entriesPaged({args:[],pageSize,startKey:cursor});
               pages++; rows+=page.length;
               if(!page.length) { complete=true; break; }
               for(const [key,value] of page) {
