@@ -1,0 +1,35 @@
+name: FLOP direct session QA
+on:
+  push:
+    branches: [codex/flop-sdk-offers-api-chain]
+    paths:
+      - '.github/workflows/flop-cli-hourly.yml'
+      - '.github/workflows/flop-api-heartbeat.yml'
+      - '.github/workflows/flop-direct-session-qa.yml'
+      - 'scripts/flop-direct-session.mjs'
+      - 'scripts/flop-direct-session.test.mjs'
+  pull_request:
+    paths:
+      - '.github/workflows/flop-cli-hourly.yml'
+      - '.github/workflows/flop-api-heartbeat.yml'
+      - '.github/workflows/flop-direct-session-qa.yml'
+      - 'scripts/flop-direct-session.mjs'
+      - 'scripts/flop-direct-session.test.mjs'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install pinned FLOP SDK and CLI
+        run: npm_config_fetch_retries=2 npm_config_fetch_timeout=90000 timeout 10m npm install --ignore-scripts --no-audit --no-fund @flop-labs/cli@0.10.8 @flop-labs/sdk@0.14.1
+      - name: Check helper and run unit tests
+        run: |
+          node --check scripts/flop-direct-session.mjs
+          node --test scripts/flop-direct-session.test.mjs
+          ! rg -n "flop=0\.95|0\.95 FLOP|session run --via offer" .github/workflows/flop-cli-hourly.yml
