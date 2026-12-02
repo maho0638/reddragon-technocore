@@ -285,9 +285,10 @@ jobs:
                 scan_reason=$(sed -n '1p' "$target.err" | tr -cd '[:alnum:]_ .:-' | cut -c1-80)
                 indexer_reason=$(sed -n '1p' "$target.indexer.err" | tr -cd '[:alnum:]_ .:-' | cut -c1-80)
                 status=$(cat "$target.status" 2>/dev/null | tr -cd '0-9' | cut -c1-3)
-                echo "CHANNEL_LIST_UNAVAILABLE cli=${scan_reason:-rpc_error} indexer_status=${status:-none} indexer_reason=${indexer_reason:-unavailable}"
-                rm -f "$target.tmp" "$target.status"
-                return 1
+                echo "CHANNEL_LIST_UNAVAILABLE cli=${scan_reason:-rpc_error} indexer_status=${status:-none} indexer_reason=${indexer_reason:-unavailable}; trying finalized storage scan"
+                rm -f "$target.status" "$target.indexer.err"
+                source=finalized-paged-channel-storage
+                printf '{"channels":[]}\n' >"$target.tmp"
               fi
               rm -f "$target.status" "$target.indexer.err"
             fi
