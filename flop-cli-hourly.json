@@ -31,9 +31,9 @@
   "settlement_tx": "0x8d763e85385d06fccc39830deaf9310fa346e89d51132ed84f61914d1b010827",
   "nonce": "1796074193322",
   "last_run": {
-    "id": "46899063527",
+    "id": "46900040803",
     "event": "workflow_dispatch",
-    "started_at": "2026-12-02T14:08:21Z"
+    "started_at": "2026-12-02T14:13:34Z"
   },
   "retry_at": 1796220803,
   "hourly_lock": {
