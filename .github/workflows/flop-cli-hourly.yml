@@ -315,7 +315,7 @@ jobs:
             rm -f "$target.tmp"
             if jq -e '.latest == null' "$target" >/dev/null; then
               pending_miner=$(jq -er '.attempt.miner' <<<"$state")
-              if FLOP_SCAN_PAYER="$payer" FLOP_SCAN_MINER="$pending_miner" FLOP_SCAN_PRIOR_OPENED="$prior_opened" timeout 300s node --input-type=module >"$target.pages" 2>"$target.pages.err" <<'NODE'
+              if FLOP_SCAN_PAYER="$payer" FLOP_SCAN_MINER="$pending_miner" FLOP_SCAN_PRIOR_OPENED="$prior_opened" timeout 450s node --input-type=module >"$target.pages" 2>"$target.pages.err" <<'NODE'
           import { pathToFileURL } from 'node:url';
           const sdk=await import(pathToFileURL(process.env.RUNNER_TEMP+'/flop-cli/node_modules/@flop-labs/sdk/dist/index.js'));
           const expected='0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
@@ -370,7 +370,7 @@ jobs:
           }
           try {
             const at=await api.at(headHash);
-            const pageSize=500, maxPages=600, matches=[];
+            const pageSize=500, maxPages=1000, matches=[];
             let cursor, pages=0, rows=0, complete=false;
             // Independent FRCR Index is only a candidate hint. Every channel is re-read
             // from this genesis-checked finalized chain connection before it is accepted.
