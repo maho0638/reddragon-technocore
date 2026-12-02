@@ -4,18 +4,24 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/flop-api-heartbeat.yml'
-  workflow_run:
-    workflows:
-      - FLOP CLI Testnet autonomous
-    types: [completed]
+  workflow_dispatch:
+    inputs:
+      continue_chain:
+        description: "Authenticated self-continuation"
+        required: false
+        type: boolean
+        default: false
 permissions: {}
+concurrency:
+  group: flop-api-heartbeat-dispatcher
+  cancel-in-progress: false
 jobs:
   continue:
     if: >-
       github.repository == 'maho0638/reddragon-technocore' &&
       (
         (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == 'maho0638') ||
-        (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main')
+        (github.event_name == 'workflow_dispatch' && inputs.continue_chain == true)
       )
     environment: flop-cli-hourly
     runs-on: ubuntu-24.04
@@ -35,7 +41,7 @@ jobs:
             echo 'enabled=false' >>"$GITHUB_OUTPUT"
             echo 'FLOP automation is disabled; heartbeat will not dispatch.'
           fi
-      - name: Leave the payer concurrency window, then dispatch through the Actions API
+      - name: Dispatch one payer run and queue the next heartbeat through the Actions API
         if: steps.activation.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -43,6 +49,15 @@ jobs:
         run: |
           set -euo pipefail
           sleep 300
-          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/flop-cli-hourly.yml/dispatches" \
+          active=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/flop-cli-hourly.yml/runs?status=in_progress&per_page=100" --jq '.workflow_runs | length')
+          queued=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/flop-cli-hourly.yml/runs?status=queued&per_page=100" --jq '.workflow_runs | length')
+          if (( active + queued == 0 )); then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/flop-cli-hourly.yml/dispatches" \
+              -f ref=main -F inputs[continue_chain]=true
+            echo 'ACTIONS_API_DISPATCH_ACCEPTED workflow=flop-cli-hourly ref=main'
+          else
+            echo "ACTIONS_API_DISPATCH_SKIPPED active=$active queued=$queued; payer workflow already has a run."
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/flop-api-heartbeat.yml/dispatches" \
             -f ref=main -F inputs[continue_chain]=true
-          echo 'ACTIONS_API_DISPATCH_ACCEPTED workflow=flop-cli-hourly ref=main'
+          echo 'ACTIONS_API_SELF_CONTINUATION_ACCEPTED workflow=flop-api-heartbeat ref=main'
