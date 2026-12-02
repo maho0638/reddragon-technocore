@@ -202,8 +202,7 @@ jobs:
                           seconds=max(0,int((when-datetime.datetime.now(datetime.timezone.utc)).total_seconds()))
                           break
                       except Exception: pass
-          if code == 'faucet_busy': seconds=max(300, seconds or 0)
-          print(json.dumps({'wait':3600 if seconds is None else seconds,'action':action,'code':code}))
+          print(json.dumps({'wait':0 if seconds is None else seconds,'action':action,'code':code,'retryable':action == 'retry_later' and seconds is not None}))
           PYFAUCET
           }
           readonly_rpc() {
@@ -864,15 +863,28 @@ jobs:
                 else
                   faucet_meta=$(faucet_retry_metadata "$dir/faucet.json" "$dir/faucet.err")
                   wait=$(jq -er '.wait' <<<"$faucet_meta")
-                  state=$(jq --argjson retry "$((now + wait))" '.retry_at = $retry' <<<"$state")
-                  save
                   action=$(jq -r '.action // ""' <<<"$faucet_meta")
                   code=$(jq -r '.code // ""' <<<"$faucet_meta")
-                  echo "FAUCET_DEFERRED: action=${action:-unspecified} code=${code:-unspecified}; existing nonce retained; continuing to inference."
+                  retryable=$(jq -r '.retryable == true' <<<"$faucet_meta")
+                  if [[ "$retryable" == true ]]; then
+                    state=$(jq --argjson retry "$((now + wait))" '.retry_at = $retry' <<<"$state")
+                    save
+                    echo "FAUCET_RETRY_SCHEDULED: action=retry_later code=${code:-unspecified} wait_seconds=$wait; existing nonce retained."
+                  else
+                    state=$(jq --arg action "$action" --arg code "$code" --argjson at "$now" '
+                      .phase = "faucet_blocked" |
+                      .faucet_refusal = {action:$action,code:$code,observed_at:$at} |
+                      del(.retry_at)
+                    ' <<<"$state")
+                    save
+                    echo "FAUCET_BLOCKED: action=${action:-missing} code=${code:-unspecified}; no retry sent without an official retry_later action and retryAfterSeconds."
+                  fi
                 fi
               else
                 echo 'Faucet cooldown active; existing nonce retained; continuing to inference.'
               fi ;;
+            faucet_blocked)
+              echo 'FAUCET_BLOCKED: no faucet claim retry; continuing read-only offer discovery and any affordable verified inference.' ;;
             idle) ;;
             *) echo 'Unrecognized FLOP state.'; exit 1 ;;
           esac
