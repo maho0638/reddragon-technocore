@@ -15,8 +15,9 @@ jobs:
       github.repository == 'maho0638/reddragon-technocore' &&
       (
         (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == 'maho0638') ||
-        (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success')
+        (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main')
       )
+    environment: flop-cli-hourly
     runs-on: ubuntu-24.04
     timeout-minutes: 7
     permissions:
