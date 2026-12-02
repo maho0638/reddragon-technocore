@@ -80,5 +80,17 @@
     "tx_hint": "",
     "code": "CLI_FAILURE_UNCLASSIFIED"
   },
-  "last_verified_channel_opened_at": 552318
+  "last_verified_channel_opened_at": 552318,
+  "prior_complete_channel_scan": {
+    "attempt_run_id": "46766001921",
+    "miner": "5HMbjAZ1VDC9DHFr4oySYGT2Kvg8rrSAkeawvh29X65vD3wZ",
+    "scan_run_id": "46867482521",
+    "completed_at": "2026-12-02T11:09:24Z",
+    "finalized_head": 592682,
+    "pages": 654,
+    "rows": 326535,
+    "complete": true,
+    "latest": null,
+    "evidence": "GitHub Actions log: complete=true; next line reported CHANNEL_LIST_EMPTY_NOT_PROOF for the same attempt miner."
+  }
 }
