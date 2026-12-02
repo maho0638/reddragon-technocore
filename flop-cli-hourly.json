@@ -42,8 +42,8 @@
   },
   "free_balance_base_units": "528478814106023023",
   "cadence_lock": {
-    "bucket": "2026-12-02T10:15",
-    "run_id": "46859615991"
+    "bucket": "2026-12-02T10:20",
+    "run_id": "46860430069"
   },
   "voucher_balance_base_units": "9250000000000000000",
   "voucher_balance_block": "553752",
