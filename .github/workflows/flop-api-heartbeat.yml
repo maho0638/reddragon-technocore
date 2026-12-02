@@ -1,5 +1,9 @@
 name: FLOP API heartbeat
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/flop-api-heartbeat.yml'
   workflow_run:
     workflows:
       - FLOP CLI Testnet autonomous
@@ -9,8 +13,10 @@ jobs:
   continue:
     if: >-
       github.repository == 'maho0638/reddragon-technocore' &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.conclusion == 'success'
+      (
+        (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == 'maho0638') ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success')
+      )
     runs-on: ubuntu-24.04
     timeout-minutes: 7
     permissions:
