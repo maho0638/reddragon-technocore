@@ -463,7 +463,7 @@ jobs:
                   rm -f "$target.pages"
                 fi
               else
-                scan_reason=$(sed -n '1p' "$target.pages.err" | tr -cd '[:alnum:]_ .:-' | cut -c1-100)
+                scan_reason=$(tail -n 5 "$target.pages.err" | tr '\n' ' ' | tr -cd '[:alnum:]_ .:-' | cut -c1-220)
                 echo "CHANNEL_PAGED_SCAN_UNAVAILABLE reason=${scan_reason:-rpc_error}"
                 rm -f "$target.pages"
               fi
