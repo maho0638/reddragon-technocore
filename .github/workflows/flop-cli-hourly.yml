@@ -320,10 +320,55 @@ jobs:
           const sdk=await import(pathToFileURL(process.env.RUNNER_TEMP+'/flop-cli/node_modules/@flop-labs/sdk/dist/index.js'));
           const expected='0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
           const profile=sdk.getFlopNetworkProfile('testnet');
-          const api=await sdk.connectFlopApi(profile.rpc,undefined,{expectedGenesisHash:expected});
+          const base='http://19de86g6ehfgldkkda4064igi4.ingress.cpu.dal.aes.akash.pub';
+          const connected=[];
+          let api,headHash,head;
           try {
-            const headHash=await api.rpc.chain.getFinalizedHead();
-            const head=Number((await api.rpc.chain.getHeader(headHash)).number.toString());
+            const response=await fetch(base+'/v1/network/rpc-nodes',{signal:AbortSignal.timeout(10000),headers:{accept:'application/json'}});
+            if(!response.ok) throw new Error('rpc_nodes_http_'+response.status);
+            const document=await response.json(), urls=new Set();
+            const collect=value=>{
+              if(typeof value==='string' && /^wss?:\/\//i.test(value)) urls.add(value);
+              else if(Array.isArray(value)) value.forEach(collect);
+              else if(value && typeof value==='object') Object.values(value).forEach(collect);
+            };
+            collect(document);
+            const nodes=[];
+            for(const url of [...urls].slice(0,6)) {
+              try {
+                const candidate=await sdk.connectFlopApi(url,undefined,{expectedGenesisHash:expected});
+                connected.push(candidate);
+                const finalized=await candidate.rpc.chain.getFinalizedHead();
+                const height=Number((await candidate.rpc.chain.getHeader(finalized)).number.toString());
+                nodes.push({api:candidate,url,height});
+              } catch(e) { console.error('FRCR_RPC_NODE_REJECTED '+String(e.message||e).slice(0,100)); }
+            }
+            let agreed=null;
+            for(let i=0;i<nodes.length && !agreed;i++) for(let j=i+1;j<nodes.length && !agreed;j++) {
+              const hi=nodes[i].height, hj=nodes[j].height, common=Math.min(hi,hj);
+              if(common<=0 || new URL(nodes[i].url).host===new URL(nodes[j].url).host) continue;
+              try {
+                const [left,right]=await Promise.all([nodes[i].api.rpc.chain.getBlockHash(common),nodes[j].api.rpc.chain.getBlockHash(common)]);
+                if(left.toHex()===right.toHex()) agreed={api:nodes[i].api,headHash:left,head:common};
+              } catch {}
+            }
+            if(agreed) {
+              ({api,headHash,head}=agreed);
+              console.error('FRCR_RPC_PAIR_VERIFIED height='+head);
+            } else {
+              console.error('FRCR_RPC_PAIR_UNAVAILABLE; trying official RPC');
+              api=await sdk.connectFlopApi(profile.rpc,undefined,{expectedGenesisHash:expected});
+              const finalized=await api.rpc.chain.getFinalizedHead();
+              headHash=finalized;
+              head=Number((await api.rpc.chain.getHeader(finalized)).number.toString());
+            }
+          } catch(e) {
+            console.error('FRCR_RPC_DISCOVERY_FAILED '+String(e.message||e).slice(0,100)+'; trying official RPC');
+            api=await sdk.connectFlopApi(profile.rpc,undefined,{expectedGenesisHash:expected});
+            headHash=await api.rpc.chain.getFinalizedHead();
+            head=Number((await api.rpc.chain.getHeader(headHash)).number.toString());
+          }
+          try {
             const at=await api.at(headHash);
             const pageSize=200, maxPages=600, matches=[];
             let cursor, pages=0, rows=0, complete=false;
@@ -368,7 +413,7 @@ jobs:
             matches.sort((a,b)=>BigInt(a.opened_at)<BigInt(b.opened_at)?-1:BigInt(a.opened_at)>BigInt(b.opened_at)?1:0);
             process.stdout.write(JSON.stringify({latest:matches.at(-1)??null,count:matches.length,source:'finalized-paged-channel-storage',head,pages,rows,complete}));
             }
-          } finally { await api.disconnect(); }
+          } finally { await Promise.allSettled(connected.map(x=>x.disconnect())); if(!connected.includes(api)) await api.disconnect(); }
           NODE
               then
                 if jq -e '(.complete == true) and (.latest.channel | type=="string" and test("^0x[0-9a-f]{64}$"))' "$target.pages" >/dev/null; then
