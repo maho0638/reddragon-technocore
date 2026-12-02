@@ -595,9 +595,14 @@ jobs:
                   .prior_complete_channel_scan.complete==true and
                   .prior_complete_channel_scan.latest==null
                 ' <<<"$state" >/dev/null; then
-                  if ! nonce_snapshot "$dir/nonce-reconciliation.json" ||
-                     ! jq -e '.safe==true' "$dir/nonce-reconciliation.json" >/dev/null; then
-                    echo "PENDING_ATTEMPT_RETAINED: historical complete scan matches this attempt, but current independent RPC nonce proof is unavailable or unresolved."
+                  if ! nonce_snapshot "$dir/nonce-reconciliation.json"; then
+                    reason=$(tail -n 5 "$dir/nonce-reconciliation.json.err" 2>/dev/null | tr '\n' ' ' | tr -cd '[:alnum:]_ .:-' | cut -c1-220)
+                    echo "PENDING_ATTEMPT_RETAINED: nonce snapshot RPC failed reason=${reason:-unavailable}."
+                    exit 0
+                  fi
+                  echo "PENDING_NONCE_SNAPSHOT $(jq -c '{safe,reason,common_finalized_height,common_finalized_hash,finalized_nonce,observations}' "$dir/nonce-reconciliation.json")"
+                  if ! jq -e '.safe==true' "$dir/nonce-reconciliation.json" >/dev/null; then
+                    echo "PENDING_ATTEMPT_RETAINED: current independent RPC nonce proof is unresolved; no inference retried."
                     exit 0
                   fi
                   created_at=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$pending_run" --jq .created_at 2>/dev/null || true)
