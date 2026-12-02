@@ -1,5 +1,5 @@
 {
-  "phase": "faucet_blocked",
+  "phase": "faucet",
   "tasks": [
     "247e1898bd45eb095b9e01f895fb3467d869cfa552a12a34c28a3c2bc92c9397",
     "6e609bc4a8ff6a122c3ae9ed06f2f53a578246962efcdac759ec6f9529e4fbca",
@@ -71,5 +71,7 @@
     "code": "faucet_busy",
     "observed_at": 1796221787,
     "note": "Previous refusal omitted official action and retry-after; claim retries paused until official retry_later metadata is available."
-  }
+  },
+  "faucet_retry_rearmed_at": 1796222169,
+  "faucet_retry_rearm_reason": "Single same-nonce reconciliation attempt after official live limits showed Testnet faucet open; no further retry without official retry_later metadata."
 }
