@@ -31,57 +31,9 @@
   "settlement_tx": "0x8d763e85385d06fccc39830deaf9310fa346e89d51132ed84f61914d1b010827",
   "nonce": "1796074193322",
   "last_run": {
-    "id": "46875855285",
+    "id": "46879662125",
     "event": "push",
-    "started_at": "2026-12-02T11:55:09Z",
-    "outcome": "no_finalized_channel_and_independent_rpc_nonces_clear",
-    "reconciliation_proof": {
-      "attempt_age_seconds": 46328,
-      "scan": {
-        "attempt_run_id": "46766001921",
-        "miner": "5HMbjAZ1VDC9DHFr4oySYGT2Kvg8rrSAkeawvh29X65vD3wZ",
-        "scan_run_id": "46867482521",
-        "completed_at": "2026-12-02T11:09:24Z",
-        "finalized_head": 592682,
-        "pages": 654,
-        "rows": 326535,
-        "complete": true,
-        "latest": null,
-        "evidence": "GitHub Actions log: complete=true; next line reported CHANNEL_LIST_EMPTY_NOT_PROOF for the same attempt miner."
-      },
-      "current_nonce": {
-        "safe": true,
-        "common_finalized_height": 595425,
-        "common_finalized_hash": "0xb0c98dee13478c465f401766ce25dc8561763e7f1cb3bc90b1d303d559fb885e",
-        "finalized_nonce": "7",
-        "observations": [
-          {
-            "url": "wss://flop-testnet-rpc.rubynodes.io",
-            "host": "flop-testnet-rpc.rubynodes.io",
-            "height": 595425,
-            "finalized_hash": "0xb0c98dee13478c465f401766ce25dc8561763e7f1cb3bc90b1d303d559fb885e",
-            "finalized_nonce": "7",
-            "pool_nonce": "7"
-          },
-          {
-            "url": "wss://node.daaps-j4ran.cloud/rpc",
-            "host": "node.daaps-j4ran.cloud",
-            "height": 595425,
-            "finalized_hash": "0xb0c98dee13478c465f401766ce25dc8561763e7f1cb3bc90b1d303d559fb885e",
-            "finalized_nonce": "7",
-            "pool_nonce": "7"
-          },
-          {
-            "url": "wss://testnet.flop.network",
-            "host": "testnet.flop.network",
-            "height": 595425,
-            "finalized_hash": "0xb0c98dee13478c465f401766ce25dc8561763e7f1cb3bc90b1d303d559fb885e",
-            "finalized_nonce": "7",
-            "pool_nonce": "7"
-          }
-        ]
-      }
-    }
+    "started_at": "2026-12-02T12:18:18Z"
   },
   "retry_at": 1796166268,
   "hourly_lock": {
