@@ -370,7 +370,7 @@ jobs:
           }
           try {
             const at=await api.at(headHash);
-            const pageSize=200, maxPages=600, matches=[];
+            const pageSize=500, maxPages=600, matches=[];
             let cursor, pages=0, rows=0, complete=false;
             // Independent FRCR Index is only a candidate hint. Every channel is re-read
             // from this genesis-checked finalized chain connection before it is accepted.
