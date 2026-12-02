@@ -315,7 +315,7 @@ jobs:
             rm -f "$target.tmp"
             if jq -e '.latest == null' "$target" >/dev/null; then
               pending_miner=$(jq -er '.attempt.miner' <<<"$state")
-              if FLOP_SCAN_PAYER="$payer" FLOP_SCAN_MINER="$pending_miner" timeout 150s node --input-type=module >"$target.pages" 2>"$target.pages.err" <<'NODE'
+              if FLOP_SCAN_PAYER="$payer" FLOP_SCAN_MINER="$pending_miner" timeout 300s node --input-type=module >"$target.pages" 2>"$target.pages.err" <<'NODE'
           import { pathToFileURL } from 'node:url';
           const sdk=await import(pathToFileURL(process.env.RUNNER_TEMP+'/flop-cli/node_modules/@flop-labs/sdk/dist/index.js'));
           const expected='0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
@@ -325,7 +325,7 @@ jobs:
             const headHash=await api.rpc.chain.getFinalizedHead();
             const head=Number((await api.rpc.chain.getHeader(headHash)).number.toString());
             const at=await api.at(headHash);
-            const pageSize=1000, maxPages=300, matches=[];
+            const pageSize=200, maxPages=600, matches=[];
             let cursor, pages=0, rows=0, complete=false;
             while(pages<maxPages) {
               const page=await at.query.computeChannel.channels.entriesPaged({args:[],pageSize,startKey:cursor});
