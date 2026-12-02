@@ -446,7 +446,7 @@ jobs:
                 nonceReconciliation={safe:false,reason:String(e?.message??e).slice(0,120)};
               }
             }
-            process.stdout.write(JSON.stringify({latest:matches.at(-1)??null,count:matches.length,source:'finalized-paged-channel-storage',head,pages,rows,complete,nonce_reconciliation}));
+            process.stdout.write(JSON.stringify({latest:matches.at(-1)??null,count:matches.length,source:'finalized-paged-channel-storage',head,pages,rows,complete,nonce_reconciliation:nonceReconciliation}));
             }
           } finally { await Promise.allSettled(connected.map(x=>x.disconnect())); if(!connected.includes(api)) await api.disconnect(); }
           NODE
