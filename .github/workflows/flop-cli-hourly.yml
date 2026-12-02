@@ -78,7 +78,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ~/.npm
-          key: ${{ runner.os }}-flop-cli-npm-0.10.5-sdk-0.14.1
+          key: ${{ runner.os }}-flop-cli-npm-0.10.8-sdk-0.14.1
           restore-keys: |
             ${{ runner.os }}-flop-cli-npm-
       - name: Install the reviewed official CLI
