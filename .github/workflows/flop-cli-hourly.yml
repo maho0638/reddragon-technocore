@@ -303,6 +303,52 @@ jobs:
             fi
             mv "$target.normalized" "$target"
             rm -f "$target.tmp"
+            if jq -e '.latest == null or .count == 0' "$target" >/dev/null; then
+              pending_miner=$(jq -er '.attempt.miner' <<<"$state")
+              if FLOP_SCAN_PAYER="$payer" FLOP_SCAN_MINER="$pending_miner" timeout 150s node --input-type=module >"$target.pages" 2>"$target.pages.err" <<'NODE'
+          import { pathToFileURL } from 'node:url';
+          const sdk=await import(pathToFileURL(process.env.RUNNER_TEMP+'/flop-cli/node_modules/@flop-labs/sdk/dist/index.js'));
+          const expected='0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
+          const profile=sdk.getFlopNetworkProfile('testnet');
+          const api=await sdk.connectFlopApi(profile.rpc,undefined,{expectedGenesisHash:expected});
+          try {
+            const headHash=await api.rpc.chain.getFinalizedHead();
+            const head=Number((await api.rpc.chain.getHeader(headHash)).number.toString());
+            const at=await api.at(headHash);
+            const pageSize=200, maxPages=300, matches=[];
+            let cursor, pages=0, rows=0, complete=false;
+            while(pages<maxPages) {
+              const page=await at.query.computeChannel.channels.entriesPaged(pageSize,cursor);
+              pages++; rows+=page.length;
+              if(!page.length) { complete=true; break; }
+              for(const [key,value] of page) {
+                const channel=value.isSome?value.unwrap():value;
+                if(channel.agent?.toString()!==process.env.FLOP_SCAN_PAYER ||
+                   channel.miner?.toString()!==process.env.FLOP_SCAN_MINER) continue;
+                const opened=channel.openedAt?.toString()??channel.opened_at?.toString()??'0';
+                matches.push({channel:key.args[0].toHex().toLowerCase(),opened_at:opened,state:channel.state?.type??channel.state?.toString()??''});
+              }
+              cursor=page.at(-1)[0];
+              if(page.length<pageSize) { complete=true; break; }
+            }
+            matches.sort((a,b)=>BigInt(a.opened_at)<BigInt(b.opened_at)?-1:BigInt(a.opened_at)>BigInt(b.opened_at)?1:0);
+            process.stdout.write(JSON.stringify({latest:matches.at(-1)??null,count:matches.length,source:'finalized-paged-channel-storage',head,pages,rows,complete}));
+          } finally { await api.disconnect(); }
+          NODE
+              then
+                if jq -e '.latest.channel | type=="string" and test("^0x[0-9a-f]{64}$")' "$target.pages" >/dev/null; then
+                  mv "$target.pages" "$target"
+                  echo "CHANNEL_PAGED_SCAN_MATCH channel=$(jq -r '.latest.channel' "$target") opened_at=$(jq -r '.latest.opened_at' "$target")"
+                else
+                  echo "CHANNEL_PAGED_SCAN_EMPTY_OR_INCOMPLETE $(jq -c '{head,pages,rows,complete}' "$target.pages")"
+                  rm -f "$target.pages"
+                fi
+              else
+                scan_reason=$(sed -n '1p' "$target.pages.err" | tr -cd '[:alnum:]_ .:-' | cut -c1-100)
+                echo "CHANNEL_PAGED_SCAN_UNAVAILABLE reason=${scan_reason:-rpc_error}"
+                rm -f "$target.pages"
+              fi
+            fi
           }
           preopen_rpc_unavailable() {
             state=$(jq '.last_run.outcome="preopen_rpc_unavailable"' <<<"$state")
