@@ -10,14 +10,26 @@ jobs:
     if: >-
       github.repository == 'maho0638/reddragon-technocore' &&
       github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      vars.FLOP_CLI_ENABLED == 'true'
+      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 7
     permissions:
       actions: write
     steps:
+      - name: Check the existing activation switch
+        id: activation
+        env:
+          FLOP_ENABLED: ${{ vars.FLOP_CLI_ENABLED }}
+        shell: bash
+        run: |
+          if [[ "$FLOP_ENABLED" == true ]]; then
+            echo 'enabled=true' >>"$GITHUB_OUTPUT"
+          else
+            echo 'enabled=false' >>"$GITHUB_OUTPUT"
+            echo 'FLOP automation is disabled; heartbeat will not dispatch.'
+          fi
       - name: Leave the payer concurrency window, then dispatch through the Actions API
+        if: steps.activation.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash

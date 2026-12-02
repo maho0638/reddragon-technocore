@@ -151,7 +151,6 @@ jobs:
             python3 - "$@" <<'PYFAUCET'
           import datetime, email.utils, json, pathlib, re, sys
           documents=[]
-          next_eligible=None
           for name in sys.argv[1:]:
               try:
                   raw=pathlib.Path(name).read_text(errors='replace')
@@ -168,7 +167,7 @@ jobs:
           action=''
           code=''
           def visit(value):
-              global seconds, action, code, next_eligible
+              global seconds, action, code
               if isinstance(value, dict):
                   for key in ('retry_after_seconds','retryAfterSeconds','retry_after','retryAfter'):
                       raw=value.get(key)
@@ -178,17 +177,6 @@ jobs:
                           continue
                       if 0 <= number <= 31536000:
                           seconds=number
-                  for key in ('nextEligibleAt','next_eligible_at','nextFreeAt','next_free_at'):
-                      raw=value.get(key)
-                      if raw is None: continue
-                      try:
-                          if isinstance(raw,(int,float)) or (isinstance(raw,str) and raw.isdigit()):
-                              stamp=int(raw)
-                              if stamp>10_000_000_000: stamp//=1000
-                          else:
-                              stamp=int(datetime.datetime.fromisoformat(str(raw).replace('Z','+00:00')).timestamp())
-                          if stamp>0: next_eligible=max(next_eligible or 0,stamp)
-                      except Exception: pass
                   candidate=value.get('action')
                   if candidate in ('retry_later','fix_request','report_to_operator'):
                       action=candidate
@@ -214,11 +202,8 @@ jobs:
                           seconds=max(0,int((when-datetime.datetime.now(datetime.timezone.utc)).total_seconds()))
                           break
                       except Exception: pass
-          if next_eligible is not None:
-              remaining=max(0,next_eligible-int(datetime.datetime.now(datetime.timezone.utc).timestamp()))
-              seconds=max(seconds or 0,remaining)
           if code == 'faucet_busy': seconds=max(300, seconds or 0)
-          print(json.dumps({'wait':3600 if seconds is None else seconds,'action':action,'code':code,'nextEligibleAt':next_eligible}))
+          print(json.dumps({'wait':3600 if seconds is None else seconds,'action':action,'code':code}))
           PYFAUCET
           }
           readonly_rpc() {
