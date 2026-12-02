@@ -1,0 +1,29 @@
+name: FLOP API heartbeat
+on:
+  workflow_run:
+    workflows:
+      - FLOP CLI Testnet autonomous
+    types: [completed]
+permissions: {}
+jobs:
+  continue:
+    if: >-
+      github.repository == 'maho0638/reddragon-technocore' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      vars.FLOP_CLI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    permissions:
+      actions: write
+    steps:
+      - name: Leave the payer concurrency window, then dispatch through the Actions API
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sleep 300
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/flop-cli-hourly.yml/dispatches" \
+            -f ref=main -F inputs[continue_chain]=true
+          echo 'ACTIONS_API_DISPATCH_ACCEPTED workflow=flop-cli-hourly ref=main'

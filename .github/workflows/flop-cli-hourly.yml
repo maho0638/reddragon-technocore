@@ -12,6 +12,12 @@ on:
       - RedDragon Technocore Agent Backup
     types: [completed]
   workflow_dispatch:
+    inputs:
+      continue_chain:
+        description: "Authenticated continuation from the FLOP API heartbeat"
+        required: false
+        type: boolean
+        default: false
 permissions: {}
 concurrency:
   group: reddragon-flop-testnet-payer
@@ -24,7 +30,7 @@ jobs:
       github.run_attempt == '1' &&
       (
         github.event_name == 'schedule' ||
-        (github.event_name == 'workflow_dispatch' && github.actor == 'maho0638') ||
+        (github.event_name == 'workflow_dispatch' && (github.actor == 'maho0638' || inputs.continue_chain == true)) ||
         (github.event_name == 'push' && github.actor == 'maho0638') ||
         (
           github.event_name == 'workflow_run' &&
@@ -38,7 +44,7 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: write
-      actions: read
+      actions: write
     env:
       GH_TOKEN: ${{ github.token }}
       FLOP_ENABLED: ${{ vars.FLOP_CLI_ENABLED }}
@@ -47,6 +53,9 @@ jobs:
       MODEL: ${{ vars.FLOP_CLI_MODEL }}
       TASK: ""
     steps:
+      - name: Check out the reviewed workflow and SDK helper
+        if: env.FLOP_ENABLED == 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Check the activation switch
         shell: bash
         run: |
@@ -86,6 +95,16 @@ jobs:
         timeout-minutes: 12
         shell: bash
         run: npm_config_fetch_retries=2 npm_config_fetch_timeout=90000 timeout 10m npm install --prefix "$RUNNER_TEMP/flop-cli" --ignore-scripts --no-audit --no-fund @flop-labs/cli@0.10.8 @flop-labs/sdk@0.14.1
+      - name: Expose only the pinned packages to the reviewed helper
+        if: env.FLOP_ENABLED == 'true' && steps.cadence.outputs.should_run != 'false'
+        shell: bash
+        run: ln -s "$RUNNER_TEMP/flop-cli/node_modules" "$GITHUB_WORKSPACE/node_modules"
+      - name: Validate the direct-session helper before using the signer
+        if: env.FLOP_ENABLED == 'true' && steps.cadence.outputs.should_run != 'false'
+        shell: bash
+        run: |
+          node --check "$GITHUB_WORKSPACE/scripts/flop-direct-session.mjs"
+          node --test "$GITHUB_WORKSPACE/scripts/flop-direct-session.test.mjs"
       - name: Reconcile faucet or run one real task with the official CLI
         if: env.FLOP_ENABLED == 'true' && steps.cadence.outputs.should_run != 'false'
         shell: bash
@@ -812,50 +831,12 @@ jobs:
               fi
               if [[ "$status" == open || "$status" == pendingack || "$status" == settlementposted ]]; then
                 recovery_rpc=$(jq -r '.attempt.rpc_url // "wss://testnet.flop.network/"' <<<"$state")
-              if RECOVERY_CHANNEL="$channel" RECOVERY_RPC_URL="$recovery_rpc" FLOP_KEYSTORE_PATH="$dir/signer.json" FLOP_EXPLORER_CHANNEL="$dir/channel.json" node --input-type=module <<'NODE'
-          import fs from 'node:fs';
-          import { pathToFileURL } from 'node:url';
-          import { createRequire } from 'node:module';
-          const require=createRequire(import.meta.url);
-          const {Keyring}=require(process.env.RUNNER_TEMP+'/flop-cli/node_modules/@polkadot/keyring');
-          const sdk=await import(pathToFileURL(process.env.RUNNER_TEMP+'/flop-cli/node_modules/@flop-labs/sdk/dist/index.js'));
-          const {hexToU8a}=await import(pathToFileURL(process.env.RUNNER_TEMP+'/flop-cli/node_modules/@polkadot/util/index.js'));
-          try {
-            const keyring=new Keyring({type:'ed25519'});
-            const pair=keyring.addFromJson(JSON.parse(fs.readFileSync(process.env.FLOP_KEYSTORE_PATH,'utf8')));
-            pair.decodePkcs8(process.env.FLOP_KEYSTORE_PASSWORD);
-            const client=await sdk.FlopClient.createWithKeypair(process.env.RECOVERY_RPC_URL,pair,{expectedGenesisHash:'0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800'});
-            try {
-              const api=client.api, head=await api.rpc.chain.getFinalizedHead(), at=await api.at(head), block=BigInt((await api.rpc.chain.getHeader(head)).number.toString());
-              const raw=await at.query.computeChannel.channels(process.env.RECOVERY_CHANNEL);
-              if (!raw.isSome) console.log('WAIT finalized_channel_missing');
-              else {
-                const c=raw.unwrap(), state=c.state.type;
-                if (c.agent.toString()!==client.address) throw new Error('channel payer does not match existing signer');
-                const chain=new sdk.computeChannel.ComputeChannelChainClient(new sdk.computeChannel.FlopChainSubmitter(api,client.signer,true));
-                const explorer=JSON.parse(fs.readFileSync(process.env.FLOP_EXPLORER_CHANNEL,'utf8'));
-                if (state==='Open') {
-                  const deadline=BigInt(c.openedAt.toString())+BigInt(c.sla.maxDuration.toString());
-                  const consumed=c.lockedComputeConsumed ?? c.locked_compute_consumed ?? explorer.lockedComputeConsumed ?? explorer.locked_compute_consumed;
-                  if (block>deadline && consumed!==undefined && BigInt(consumed.toString())===0n) { const r=await chain.timeout(hexToU8a(process.env.RECOVERY_CHANNEL)); console.log('SUBMITTED timeout '+r.txHash); }
-                  else if (block>deadline) console.log('WAIT timeout_requires_finalized_zero_consumption');
-                  else console.log('WAIT open_deadline_not_passed');
-                } else if (state==='PendingAck') {
-                  const deadline=BigInt(explorer.ackDeadline ?? explorer.ack_deadline ?? '0');
-                  if (deadline>0n && block>deadline) { const r=await chain.expireForceOpen(hexToU8a(process.env.RECOVERY_CHANNEL)); console.log('SUBMITTED expire_force_open '+r.txHash); }
-                  else console.log('WAIT finalized_ack_deadline_missing_or_active');
-                } else if (state==='SettlementPosted') {
-                  const posted=c.state.value ?? c.state.asSettlementPosted;
-                  const deadline=BigInt(posted.challengeEnd.toString());
-                  if (block>deadline) { const r=await chain.finalize(hexToU8a(process.env.RECOVERY_CHANNEL)); console.log('SUBMITTED finalize '+r.txHash); }
-                  else console.log('WAIT challenge_window_active');
-                } else console.log('WAIT state_'+state);
-              }
-            } finally { await client.disconnect(); }
-          } catch(e) { console.log('WAIT recovery_unavailable '+String(e?.message??e).slice(0,180)); }
-          NODE
-                then echo 'Recovery attempted using finalized chain state and official SDK; next run verifies terminal event.'
-                else echo 'RECONCILIATION_WAIT: official recovery call unavailable; pending state retained.'; fi
+              if FLOP_RECOVERY_CHANNEL="$channel" FLOP_KEYSTORE_PATH="$dir/signer.json" FLOP_EXPLORER_CHANNEL="$dir/channel.json" \
+                timeout 45s node "$GITHUB_WORKSPACE/scripts/flop-direct-session.mjs" recover >"$dir/recovery.json" 2>"$dir/recovery.err"; then
+                echo "RECOVERY_ACTION $(jq -c . "$dir/recovery.json")"
+              else
+                echo 'RECONCILIATION_WAIT: Kriptolia-derived finalized recovery check unavailable; pending state retained.'
+              fi
                 exit 0
               fi
               echo 'RECONCILIATION_WAIT: no matching finalized terminal outcome; pending state retained.'
@@ -868,9 +849,11 @@ jobs:
                 if "${signed[@]}" faucet request "$payer" --nonce "$nonce" --json >"$dir/faucet.json" 2>"$dir/faucet.err"; then
                   if jq -e '(.finalized == true or .transferStatus == "finalized") and ((.tx_hash // .txHash) | type == "string" and test("^0x[a-f0-9]{64}$"))' "$dir/faucet.json" >/dev/null; then
                     tx=$(jq -er '.tx_hash // .txHash' "$dir/faucet.json")
-                    state=$(jq --arg tx "$tx" '.phase = "idle" | .faucet_tx = $tx | del(.nonce,.retry_at,.free_balance_base_units)' <<<"$state")
+                    claimed_at=$(date +%s)
+                    next_eligible=$((claimed_at + 86400))
+                    state=$(jq --arg tx "$tx" --argjson claimed "$claimed_at" --argjson next "$next_eligible" '.phase = "idle" | .faucet_tx = $tx | .faucet_claimed_at = $claimed | .faucet_next_eligible_at = $next | .retry_at = $next | del(.nonce,.free_balance_base_units)' <<<"$state")
                     save
-                    echo "Faucet finalized: $tx"
+                    echo "FAUCET_FINALIZED tx=$tx next_address_cooldown_eligible_at=$next_eligible"
                   else
                     faucet_meta=$(faucet_retry_metadata "$dir/faucet.json" "$dir/faucet.err")
                     wait=$(jq -er '.wait' <<<"$faucet_meta")
@@ -987,281 +970,60 @@ jobs:
             echo 'Configured task already settled.'
             exit 0
           fi
-          [[ "$FLOP_INDEXER_URL" =~ ^https://[A-Za-z0-9.-]+/?$ ]] || { echo 'INDEXER_URL_INVALID'; exit 1; }
-          [[ "$MODEL" =~ ^[a-z0-9][a-z0-9./_-]+$ ]] || { echo 'MODEL_INVALID'; exit 1; }
+          FLOP_INDEXER_URL=https://mailbox.testnet.flop.network
 
 
-          echo "PHASE miner-offers:fetch primary=$FLOP_INDEXER_URL model=$MODEL"
-          if ! curl --fail --silent --show-error --max-time 12 https://gateway.testnet.flop.network/v1/models >"$dir/model-catalog.json"; then
-            echo 'MODEL_CATALOG_UNAVAILABLE; no channel opened.'
-            exit 0
-          fi
-          model_hash=$(jq -er --arg model "$MODEL" '.data[] | select(.id==$model) | .["x-flop"].model_hash | select(type=="string" and test("^(0x)?[0-9a-fA-F]{64}$"))' "$dir/model-catalog.json") || {
-            echo 'MODEL_IDENTITY_UNRESOLVED; no channel opened.'
-            exit 0
-          }
-          cached_balance=$(jq -r '.free_balance_base_units // empty' <<<"$state")
+          echo "PHASE miner-offers:fetch model_catalog=all official_mailbox=all_pages"
           rejected=$(jq -c '[.retry_task.exclude_miners[]?, .retry_task.exclude_miner?] | map(select(type=="string")) | unique' <<<"$state")
-          selected=
-          community_indexer=https://live.138-201-203-184.sslip.io
-          community_pick=
-          community_rpc=
-          tensor_pick=
-          tensor_floor_raw=
-          if curl --fail --silent --show-error --max-time 12 --get https://flop.tensormesh.app/api/pick --data-urlencode 'flop=0.95' >"$dir/tensor-pick.json"; then
-            picked_model=$(jq -r '.model // .model_slug // empty' "$dir/tensor-pick.json")
-            picked_floor=$(jq -r '.min_escrow_flop // .minFlop // empty' "$dir/tensor-pick.json")
-            if jq -e --arg model "$picked_model" '
-              (.miner|type=="string" and test("^[1-9A-HJ-NP-Za-km-z]{47,49}$")) and
-              (.endpoint|type=="string" and test("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^[:space:]]*)?$")) and
-              ($model|test("^[a-z0-9][a-z0-9./_-]+$")) and
-              ((.min_escrow_flop // .minFlop | tostring | test("^[0-9]+([.][0-9]{1,18})?$")))
-            ' "$dir/tensor-pick.json" >/dev/null &&
-               jq -e --arg model "$picked_model" '.data[] | select(.id==$model)' "$dir/model-catalog.json" >/dev/null; then
-              tensor_floor_raw=$(python3 - "$picked_floor" <<'PYFLOOR'
-          from decimal import Decimal
-          import sys
-          value=Decimal(sys.argv[1])*Decimal(10**18)
-          if value != value.to_integral_value(): raise SystemExit(1)
-          print(int(value))
-          PYFLOOR
-              ) || tensor_floor_raw=
-              affordable=$(python3 - "$cached_balance" "$tensor_floor_raw" <<'PYAFFORD'
-          import sys
-          balance=int(sys.argv[1] or 0); floor=int(sys.argv[2] or 0)
-          print("yes" if floor>0 and balance-floor>=30_000_000_000_000_000 else "no")
-          PYAFFORD
-              )
-              if [[ "$affordable" == yes ]]; then
-                MODEL=$picked_model
-                model_hash=$(jq -er --arg model "$MODEL" '.data[] | select(.id==$model) | .["x-flop"].model_hash' "$dir/model-catalog.json")
-                tensor_pick=$(jq -c --arg model "$MODEL" '. + {model:$model}' "$dir/tensor-pick.json")
-                echo "TENSORMESH_PICK_OK miner=$(jq -r .miner <<<"$tensor_pick") model=$MODEL floor_base_units=$tensor_floor_raw"
-              else
-                echo 'TENSORMESH_PICK_OVER_BUDGET_OR_INVALID; waiting for a cheaper current offer.'
-                tensor_floor_raw=
-              fi
-            else
-              echo 'TENSORMESH_PICK_SCHEMA_OR_MODEL_REJECTED'
+          if ! FLOP_PAYER="$payer" FLOP_EXCLUDED_MINERS="$rejected" FLOP_DISCOVERY_OUT="$dir/discovery.json" \
+            timeout 240s node "$GITHUB_WORKSPACE/scripts/flop-direct-session.mjs" discover >"$dir/discovery-summary.json" 2>"$dir/discovery.err"; then
+            cat "$dir/discovery-summary.json" 2>/dev/null || true
+            if [[ -s "$dir/discovery.json" ]]; then
+              jq -r '"OFFER_SCAN rows=\(.rowsScanned) pages=\(.pageCount) complete=\(.paginationComplete) models=\(.modelCount) budget_flop=\(.budgetFlop) picker=\(.picker|tojson) rejected=\(.reasonCounts|tojson)"' "$dir/discovery.json"
             fi
-          else
-            echo 'TENSORMESH_PICK_UNAVAILABLE'
-          fi
-          if [[ "$MODEL" =~ ^[a-z0-9][a-z0-9./_-]+$ ]]; then
-            if curl --fail --silent --show-error --max-time 12 --get "$community_indexer/pick" \
-              --data-urlencode "model=$MODEL" --data-urlencode "flop=0.95" >"$dir/community-pick.json"; then
-              if jq -e --arg model "$MODEL" '
-                .model == $model and
-                (.miner | type == "string" and test("^[1-9A-HJ-NP-Za-km-z]{47,49}$")) and
-                (.endpoint | type == "string" and test("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^[:space:]]*)?$")) and
-                (.rpc | type == "string" and test("^wss://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$")) and
-                ((.max_flop // .min_escrow_flop | tostring | tonumber) <= 0.95)
-              ' "$dir/community-pick.json" >/dev/null; then
-                community_pick=$(jq -c . "$dir/community-pick.json")
-                community_rpc=$(jq -r '.rpc' <<<"$community_pick")
-                echo "COMMUNITY_PICKER_OK miner=$(jq -r .miner <<<"$community_pick") escrow=$(jq -r '.max_flop // .min_escrow_flop' <<<"$community_pick")"
-              else
-                echo 'COMMUNITY_PICKER_SCHEMA_OR_PRICE_REJECTED'
-              fi
-            else
-              echo 'COMMUNITY_PICKER_UNAVAILABLE'
-            fi
-          fi
-          offer_sources=()
-          if [[ "${FLOP_INDEXER_URL%/}" != "https://mailbox.testnet.flop.network" ]]; then
-            offer_sources+=("https://mailbox.testnet.flop.network")
-          fi
-          if [[ "${FLOP_INDEXER_URL%/}" != "https://flop.tensormesh.app" ]]; then
-            offer_sources+=("https://flop.tensormesh.app")
-          fi
-          offer_sources+=("$FLOP_INDEXER_URL")
-          if [[ -n "$community_pick" ]]; then offer_sources+=("$community_indexer"); fi
-          catalog_models=$(jq -c '[.data[] | select(.["x-flop"].model_hash | type=="string" and test("^(0x)?[0-9a-fA-F]{64}$")) | {id,modelHash:.["x-flop"].model_hash}]' "$dir/model-catalog.json")
-          for offer_indexer in "${offer_sources[@]}"; do
-            echo "PHASE miner-offers:try url=$offer_indexer"
-            if [[ "$offer_indexer" == "https://mailbox.testnet.flop.network" ]]; then
-              if ! curl --fail --silent --show-error --max-time 15 --get "${offer_indexer%/}/api/session-offers" \
-                --data-urlencode "model=$model_hash" --data-urlencode 'limit=100' >"$dir/offers.json"; then
-                echo "MINER_OFFER_FETCH_UNAVAILABLE url=$offer_indexer"
-                continue
-              fi
-            elif [[ "$offer_indexer" == "https://flop.tensormesh.app" && -n "$tensor_pick" ]]; then
-              if ! curl --fail --silent --show-error --max-time 15 --get "${offer_indexer%/}/api/session-offers" \
-                --data-urlencode "miner=$(jq -r .miner <<<"$tensor_pick")" --data-urlencode "model=$model_hash" --data-urlencode 'limit=100' >"$dir/offers.json"; then
-                echo "MINER_OFFER_FETCH_UNAVAILABLE url=$offer_indexer"
-                continue
-              fi
-            elif ! curl --fail --silent --show-error --max-time 15 "${offer_indexer%/}/api/session-offers" >"$dir/offers.json"; then
-              echo "MINER_OFFER_FETCH_UNAVAILABLE url=$offer_indexer"
-              continue
-            fi
-            if ! jq -e '.data | type == "array"' "$dir/offers.json" >/dev/null; then
-              echo "MINER_OFFER_SCHEMA_INVALID url=$offer_indexer"
-              continue
-            fi
-            selected=$(jq -cer --arg preferred_model "$MODEL" --arg payer "$payer" --arg offer_indexer "$offer_indexer" --arg cached_balance "$cached_balance" --argjson catalog_models "$catalog_models" --argjson rejected "$rejected" --argjson pick "${community_pick:-null}" --argjson tensor_pick "${tensor_pick:-null}" '
-              [.data[]
-               | (.offer.modelHash // .offer.model_hash // "") as $offer_hash
-               | ([$catalog_models[] | select((.modelHash|sub("^0x";"")|ascii_downcase)==($offer_hash|tostring|sub("^0x";"")|ascii_downcase))] | .[0].id // .model_slug // "") as $offer_model
-               | select($offer_model | type=="string" and length>0)
-               | select(($catalog_models | any(.id==$offer_model)))
-               | (if $offer_indexer == "https://live.138-201-203-184.sslip.io" and $pick != null then
-                    select(.offer.miner == ($pick | .miner) and .endpoint == ($pick | .endpoint) and $offer_model == ($pick | .model))
-                  elif $offer_indexer == "https://flop.tensormesh.app" and $tensor_pick != null then
-                    select(.offer.miner == ($tensor_pick | .miner) and .endpoint == ($tensor_pick | .endpoint) and $offer_model == ($tensor_pick | .model))
-                  else . end)
-               | select(.offer.miner | type == "string" and test("^[1-9A-HJ-NP-Za-km-z]{47,49}$") and . != $payer)
-               | select(.offer.miner as $miner | ($rejected | index($miner)) == null)
-               | select(($cached_balance|length)==0 or ((.offer.minEscrow|length)<($cached_balance|length)) or ((.offer.minEscrow|length)==($cached_balance|length) and .offer.minEscrow <= $cached_balance))
-               | select(.endpoint | type == "string" and test("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^[:space:]]*)?$"))
-               | select(.offer.minEscrow | type == "string" and test("^[1-9][0-9]{0,29}$"))
-               | select((.offer.modelHash // .offer.model_hash) | type == "string" and test("^(0x)?[0-9a-f]{64}$"))
-               | select(.offer.precision | type == "number" and . >= 0 and . <= 5)
-               | select((.offer.enclaveKey // .offer.enclave_key) | type == "string" and test("^(0x)?[0-9a-f]{64}$"))
-               | {miner:.offer.miner, endpoint, model:$offer_model, minEscrow:.offer.minEscrow,
-                  modelHash:(.offer.modelHash // .offer.model_hash), precision:.offer.precision,
-                  enclaveKey:(.offer.enclaveKey // .offer.enclave_key)}]
-              | sort_by([(.minEscrow | length), .minEscrow, (if .model==$preferred_model then 0 else 1 end)])
-              | unique_by(.miner + "|" + .endpoint + "|" + .model)
-              | sort_by([(.minEscrow | length), .minEscrow, (if .model==$preferred_model then 0 else 1 end)])
-              | .[0] // empty
-            ' "$dir/offers.json") || selected=
-            if [[ -n "$selected" ]]; then
-              FLOP_INDEXER_URL="$offer_indexer"
-              break
-            fi
-            echo "NO_MATCHING_VALID_OFFER url=$offer_indexer"
-          done
-          if [[ -z "$selected" ]]; then
-            echo 'NO_MATCHING_VALID_OFFER_FOR_MODEL_OR_UNREJECTED_MINER; no channel opened.'
+            echo 'NO_SDK_VALIDATED_AFFORDABLE_REFILL_QUALIFYING_OFFER; no channel opened.'
             exit 0
           fi
+          jq -e '.ok==true and .paginationComplete==true and (.selected|type=="object")' "$dir/discovery.json" >/dev/null || {
+            echo 'OFFER_DISCOVERY_INCOMPLETE_OR_INVALID; refusing to open a channel.'; exit 1;
+          }
+          selected=$(jq -c '.selected' "$dir/discovery.json")
+          printf '%s\n' "$selected" >"$dir/selected-offer.json"
           MODEL=$(jq -er '.model' <<<"$selected")
-          model_hash=$(jq -er --arg model "$MODEL" '.data[] | select(.id==$model) | .["x-flop"].model_hash' "$dir/model-catalog.json")
+          model_hash=$(jq -er '.modelHash' <<<"$selected")
           MINER=$(jq -er '.miner' <<<"$selected")
           ENDPOINT=$(jq -er '.endpoint' <<<"$selected")
-          escrow=$(jq -er '.minEscrow' <<<"$selected")
-          minimum_inference_escrow=500000000000000000
-          if (( ${#escrow} < ${#minimum_inference_escrow} )) || { (( ${#escrow} == ${#minimum_inference_escrow} )) && [[ "$escrow" < "$minimum_inference_escrow" ]]; }; then
-            escrow=$minimum_inference_escrow
-            echo 'INFERENCE_ESCROW_FLOOR_APPLIED base_units=500000000000000000'
-          fi
-          if [[ "$FLOP_INDEXER_URL" == "https://flop.tensormesh.app" && -n "$tensor_pick" && "$MINER" == "$(jq -r .miner <<<"$tensor_pick")" ]]; then
-            signed_floor=$escrow
-            if (( ${#tensor_floor_raw} > ${#signed_floor} )) || { (( ${#tensor_floor_raw} == ${#signed_floor} )) && [[ "$tensor_floor_raw" > "$signed_floor" ]]; }; then
-              escrow=$tensor_floor_raw
-            fi
-            if (( ${#escrow} > 18 )) || { (( ${#escrow} == 18 )) && [[ "$escrow" > "950000000000000000" ]]; }; then
-              echo 'TENSORMESH_ESCROW_ABOVE_PICKED_CAP; no channel opened.'
-              exit 0
-            fi
-          fi
+          escrow=$(jq -er '.escrowRaw' <<<"$selected")
           miner_model_hash=$(jq -er '.modelHash' <<<"$selected")
           miner_precision=$(jq -er '.precision' <<<"$selected")
           miner_enclave_key=$(jq -er '.enclaveKey' <<<"$selected")
-          echo "PHASE miner-offers:complete miner=$MINER endpoint=$ENDPOINT"
+          offer_indexer=https://mailbox.testnet.flop.network
+          budget_raw=$(jq -er '.budgetRaw' "$dir/discovery.json")
+          min_spend_raw=$(jq -er '.minSpendRaw' "$dir/discovery.json")
+          echo "OFFER_SCAN rows=$(jq -r .rowsScanned "$dir/discovery.json") pages=$(jq -r .pageCount "$dir/discovery.json") complete=$(jq -r .paginationComplete "$dir/discovery.json") models=$(jq -r .modelCount "$dir/discovery.json") finalized=$(jq -r .finalizedBlock "$dir/discovery.json") available=$(jq -r .availableBalanceRaw "$dir/discovery.json") fee_reserve=$(jq -r .feeReserveRaw "$dir/discovery.json") usable=$(jq -r .budgetRaw "$dir/discovery.json") minimum_spend=$min_spend_raw rejected=$(jq -c .reasonCounts "$dir/discovery.json")"
+          echo "PHASE miner-offers:complete miner=$MINER model=$MODEL endpoint=$ENDPOINT offer_signature_pinned=true offset=$(jq -r .offset <<<"$selected")"
 
-          if [[ "${offer_indexer%/}" == "$community_indexer" ]]; then
-            [[ -n "$community_rpc" ]] || { echo 'SCOPED_RPC_MISSING; refusing community miner.'; exit 1; }
-            echo 'PHASE rpc-transport-diagnostics:start'
-            official_https=$(curl --silent --show-error --max-time 8 -H 'content-type: application/json' \
-              --data '{"jsonrpc":"2.0","id":1,"method":"chain_getFinalizedHead","params":[]}' \
-              https://testnet.flop.network/ 2>/dev/null | jq -r '.result // "unavailable"' 2>/dev/null || echo unavailable)
-            echo "OFFICIAL_HTTPS_FINALIZED_READ=$official_https (read-only; not used for transaction finality)"
-            if ! curl --fail --silent --show-error --max-time 10 https://testnet.flopscan.io/api/stats >"$dir/flopscan-stats.json"; then
-              echo 'SCOPED_WSS_REJECTED independent finalized-head cross-check unavailable.'
-              exit 1
-            fi
-            observed_head=$(jq -er '.latestBlockNumber | tonumber' "$dir/flopscan-stats.json")
-            FLOP_SCOPED_RPC="$community_rpc" FLOP_OBSERVED_HEAD="$observed_head" node --input-type=module <<'NODE'
-          const expected='0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
-          const url=process.env.FLOP_SCOPED_RPC;
-          const ws=new WebSocket(url);
-          const pending=new Map(); let nextId=1, subId;
-          const close=()=>{try{ws.close()}catch{}};
-          const timeout=(p,ms,label)=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error(label)),ms);p.then(v=>{clearTimeout(timer);resolve(v)},e=>{clearTimeout(timer);reject(e)})});
-          const open=timeout(new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',()=>reject(new Error('ws_connect_failed')),{once:true});}),8000,'ws_connect_timeout');
-          ws.addEventListener('message',ev=>{
-            let m; try{m=JSON.parse(String(ev.data))}catch{return}
-            if(m.id && pending.has(m.id)){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(new Error(m.error.message||'rpc_error')):p.resolve(m.result)}
-            if(m.method==='chain_finalizedHead' && m.params?.subscription===subId){const n=Number(BigInt(m.params.result.number));if(pending.finalityResolve && n>pending.initialHeight) pending.finalityResolve(n)}
-          });
-          const call=(method,params=[])=>new Promise((resolve,reject)=>{const id=nextId++;pending.set(id,{resolve,reject});ws.send(JSON.stringify({jsonrpc:'2.0',id,method,params}))});
-          try {
-            await open;
-            const [genesis,runtime,finalized,methods]=await timeout(Promise.all([
-              call('chain_getBlockHash',[0]),call('state_getRuntimeVersion'),call('chain_getFinalizedHead'),call('rpc_methods')
-            ]),10000,'rpc_identity_timeout');
-            if(genesis!==expected) throw new Error('genesis_mismatch');
-            if(runtime.specName!=='flop-testnet' || Number(runtime.specVersion)<1014040 || Number(runtime.specVersion)>1014042) throw new Error('runtime_not_admitted');
-            if(!methods.methods?.includes('author_submitAndWatchExtrinsic')) throw new Error('tx_watch_method_missing');
-            const header=await timeout(call('chain_getHeader',[finalized]),8000,'finalized_header_timeout');
-            const initialHeight=Number(BigInt(header.number));
-            const observed=Number(process.env.FLOP_OBSERVED_HEAD);
-            if(!Number.isFinite(observed) || observed<0 || observed-initialHeight>100) throw new Error('scoped_rpc_behind_independent_finalized_index');
-            const indexLag=initialHeight-observed;
-            if(indexLag>100) console.log('INDEPENDENT_INDEXER_LAGGING blocks='+indexLag+'; scoped RPC genesis/runtime/finality checks passed, and clean-state runs do not use indexer channel data.');
-            subId=await timeout(call('chain_subscribeFinalizedHeads'),8000,'finalized_subscription_failed');
-            const advanced=await timeout(new Promise((resolve,reject)=>{pending.initialHeight=initialHeight;pending.finalityResolve=resolve;}),45000,'finalized_head_did_not_advance');
-            console.log('SCOPED_WSS_VERIFIED genesis=match runtime='+runtime.specVersion+' finalized='+advanced+' tx_watch=available');
-          } catch(e){console.error('SCOPED_WSS_REJECTED '+String(e.message||e));process.exitCode=1}
-          finally{close()}
-          NODE
-            echo 'PHASE rpc-transport-diagnostics:complete; WSS subscription and tx-watch capability verified.'
-            rpc_url="$community_rpc"
-            cli=("$RUNNER_TEMP/flop-cli/node_modules/.bin/flop" --offline --network testnet --rpc "$rpc_url")
-            signed=("${cli[@]}" --keystore "$dir/signer.json" --password-env FLOP_KEYSTORE_PASSWORD)
-            FLOP_INDEXER_URL="$offer_indexer"
-          else
-            rpc_url=wss://testnet.flop.network/
-            cli=("$RUNNER_TEMP/flop-cli/node_modules/.bin/flop" --offline --network testnet --rpc "$rpc_url")
-            signed=("${cli[@]}" --keystore "$dir/signer.json" --password-env FLOP_KEYSTORE_PASSWORD)
-          fi
-
-          # The earlier inference-pending branch reconciles every unresolved channel at finalized state and exits.
-          # This workflow is the only writer for this payer, and the Actions concurrency group serializes runs.
-          # Refuse inconsistent durable state; do not rescan the full payer history through a lagging indexer on clean iterations.
-          if jq -e '(.attempt // null) != null or (.channel // null) != null or .phase == "inference-pending"' <<<"$state" >/dev/null; then
-            echo 'CHANNEL_GUARD_BLOCKED: unresolved channel metadata reached the clean-run path; no new channel opened.'
-            exit 1
-          fi
-          echo 'CHANNEL_GUARD_OK: no unresolved channel in durable state; prior pending sessions are reconciled before this path.'
-
-          echo 'PHASE wallet-balance:start'
-          if ! readonly_rpc "$dir/balance.json" balance "$payer" --json; then
-            preopen_rpc_unavailable
-            echo 'WALLET_BALANCE_READ_FAILED: bounded read retries exhausted; no inference opened; eligible for next trigger.'
-            exit 1
-          fi
-          if ! jq -e '(.free | tostring | test("^[0-9]+$"))' "$dir/balance.json" >/dev/null; then
-            echo 'WALLET_BALANCE_SCHEMA_INVALID; refusing to open a channel'
-            exit 1
-          fi
-          if [[ -z "$(jq -r '.voucher_balance_base_units // empty' <<<"$state")" ]]; then
-            if ! voucher_snapshot "$dir/voucher-before.json"; then
-              echo 'VOUCHER_BASELINE_UNAVAILABLE: finalized Agent asset read failed; no channel opened.'
-              exit 0
-            fi
-            voucher_before=$(jq -er '.balance_base_units' "$dir/voucher-before.json")
-            voucher_block=$(jq -er '.block' "$dir/voucher-before.json")
-            state=$(jq --arg balance "$voucher_before" --arg block "$voucher_block" '.voucher_balance_base_units=$balance | .voucher_balance_block=$block' <<<"$state")
-            save
-            echo "VOUCHER_BASELINE_CAPTURED balance_base_units=$voucher_before block=$voucher_block"
-          fi
-          free_raw=$(jq -er '.free | tostring' "$dir/balance.json")
+          echo 'PHASE wallet-balance:start source=finalized-discovery'
+          free_raw=$(jq -er '.availableBalanceRaw | select(test("^[0-9]+$"))' "$dir/discovery.json")
           state=$(jq --arg free "$free_raw" '.free_balance_base_units=$free' <<<"$state")
           save
-          if (( ${#free_raw} < ${#escrow} )) || { (( ${#free_raw} == ${#escrow} )) && [[ "$free_raw" < "$escrow" ]]; }; then
+          can_open=$(python3 - "$free_raw" "$escrow" <<'PYBUDGET'
+          import sys
+          available, escrow = map(int, sys.argv[1:])
+          print("yes" if available >= escrow + 30_000_000_000_000_000 else "no")
+          PYBUDGET
+          )
+          if [[ "$can_open" != yes ]]; then
             state=$(jq --arg key "$candidate_key" --arg id "$id" --arg prompt "$TASK" --arg miner "$MINER" '
-              .phase="idle" | .last_run.outcome="offer_exceeds_free_balance" |
+              .phase="idle" | .last_run.outcome="offer_exceeds_finalized_usable_balance" |
               .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miners:(((.retry_task.exclude_miners // []) + [(.retry_task.exclude_miner // empty)] + [$miner]) | map(select(type=="string")) | unique)} |
               del(.task,.task_key,.task_prompt,.channel,.attempt,.diagnostic)
             ' <<<"$state")
             save
-            echo "OFFER_EXCEEDS_FREE_BALANCE: free_base_units=$free_raw offer_min_base_units=$escrow; exact task queued for a different miner."
+            echo "OFFER_EXCEEDS_FINALIZED_USABLE_BALANCE: available=$free_raw escrow=$escrow fee_reserve=30000000000000000; queued for another offer."
             exit 0
           fi
-          echo "PHASE wallet-balance:complete free_base_units=$free_raw escrow_base_units=$escrow"
+          echo "PHASE wallet-balance:complete available_base_units=$free_raw escrow_base_units=$escrow fee_reserve_base_units=30000000000000000"
           voucher_before=$(jq -er '.voucher_balance_base_units' <<<"$state")
 
           echo 'PHASE miner-endpoint-preflight:start'
@@ -1344,40 +1106,39 @@ jobs:
             .attempt = {run_id:$run, started_at:$started, miner:$miner, endpoint:$endpoint, escrow_flop:$escrow, rpc_url:$rpc_url}
           ' <<<"$state")
           save
-          if ! "${signed[@]}" session run --via offer --miner "$MINER" --endpoint "$ENDPOINT" \
-            --model "$MODEL" --max-flop "$amount" --max-tokens 256 --prompt "$TASK" --json >"$dir/result.json" 2>"$dir/session.err"; then
-            # Warnings may precede the CLI JSON. Extract public identifiers and
-            # fixed diagnostic codes without printing arbitrary stderr or prompts.
-            cat "$dir/session.err" "$dir/result.json" >"$dir/diagnostic.txt"
-            diagnostic=$(jq -Rsc '
-              def field($re): [match($re; "g").captures[0].string] | last // "";
-              {
-                channel: field("\"channel\"[[:space:]]*:[[:space:]]*\"(0x[a-f0-9]{64})\""),
-                tx_hint: field("Transaction outcome unconfirmed[^\\n]*?(0x[a-f0-9]{64})"),
-                code: (if test("Transaction outcome unconfirmed") then "OPEN_OUTCOME_UNCONFIRMED"
-                  elif test("expected computeChannel[.]ChannelOpened") then "OPEN_EVENT_NOT_DECODED"
-                  elif test("no live signed offer") then "NO_LIVE_SIGNED_OFFER"
-                  elif test("model must resolve to one verified registry identity") then "MODEL_IDENTITY_UNRESOLVED"
-                  elif test("miner did not advertise a session authentication challenge") then "MINER_SESSION_AUTH_UNAVAILABLE"
-                  else "CLI_FAILURE_UNCLASSIFIED" end)
-              }
-            ' "$dir/diagnostic.txt")
-            code=$(jq -er '.code' <<<"$diagnostic")
-            if [[ "$code" == NO_LIVE_SIGNED_OFFER || "$code" == MODEL_IDENTITY_UNRESOLVED || "$code" == MINER_SESSION_AUTH_UNAVAILABLE ]]; then
-              state=$(jq --arg key "$(jq -r '.task_key' <<<"$state")" --arg id "$(jq -r '.task' <<<"$state")" \
-                --arg prompt "$(jq -r '.task_prompt' <<<"$state")" --arg miner "$MINER" '
-                .phase="idle" | .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miners:(((.retry_task.exclude_miners // []) + [(.retry_task.exclude_miner // empty)] + [$miner]) | map(select(type=="string")) | unique)} |
-                del(.task,.task_key,.task_prompt,.channel,.diagnostic,.attempt)
-              ' <<<"$state")
+          state_sha_before_run="$state_blob_sha"
+          state_b64=$(printf '%s' "$state" | base64 -w0)
+          if ! FLOP_PAYER="$payer" FLOP_KEYSTORE_PATH="$dir/signer.json" FLOP_KEYSTORE_PASSWORD="$FLOP_KEYSTORE_PASSWORD" \
+            FLOP_SELECTED_OFFER="$dir/selected-offer.json" FLOP_BUDGET_RAW="$budget_raw" FLOP_MIN_SPEND_RAW="$min_spend_raw" \
+            FLOP_TASK_PROMPT="$TASK" FLOP_RESULT_PATH="$dir/result.json" FLOP_STATE_AFTER="$dir/state-after.json" \
+            FLOP_STATE_B64="$state_b64" FLOP_STATE_SHA="$state_sha_before_run" \
+            timeout 240s node "$GITHUB_WORKSPACE/scripts/flop-direct-session.mjs" run >"$dir/session-summary.json" 2>"$dir/session.err"; then
+            if [[ -s "$dir/state-after.json" ]]; then
+              state=$(jq -er '.state' "$dir/state-after.json")
+              state_blob_sha=$(jq -er '.sha' "$dir/state-after.json")
               save
-              echo "SAFE_PREOPEN_RETRY: miner=$MINER code=$code; exact task queued for another current offer"
-              exit 0
+              echo 'SDK_SESSION_FAILED_AFTER_PREPARED: expected channel and encrypted recovery intent remain durable; reconciling before any retry.'
+              exit 1
             fi
-            state=$(jq --argjson d "$diagnostic" '.channel = $d.channel | .diagnostic = $d' <<<"$state")
+            state=$(jq --arg key "$candidate_key" --arg id "$id" --arg prompt "$TASK" --arg miner "$MINER" '
+              .phase="idle" | .last_run.outcome="sdk_prepared_or_open_failed_before_durable_intent" |
+              .retry_task={key:$key,id:$id,prompt:$prompt,exclude_miners:(((.retry_task.exclude_miners // []) + [$miner]) | map(select(type=="string")) | unique)} |
+              del(.task,.task_key,.task_prompt,.channel,.attempt,.diagnostic)
+            ' <<<"$state")
             save
-            echo "Inference held for reconciliation ($(jq -r .code <<<"$diagnostic"))."
+            echo "SDK_SESSION_SAFE_PREOPEN_RETRY miner=$MINER; no durable prepared intent was written."
+            exit 0
+          fi
+          if [[ ! -s "$dir/state-after.json" ]]; then
+            echo 'SDK_SESSION_RESULT_WITHOUT_DURABLE_RECOVERY_RECORD; refusing settlement bookkeeping.'
             exit 1
           fi
+          state=$(jq -er '.state' "$dir/state-after.json")
+          state_blob_sha=$(jq -er '.sha' "$dir/state-after.json")
+          save
+          jq -e '.channel==.attempt.expected_channel_id and .attempt.selected_offer.signature and .attempt.encrypted_recovery_intent' <<<"$state" >/dev/null || {
+            echo 'PREPARED_RECOVERY_RECORD_MISMATCH; state retained for manual review.'; exit 1;
+          }
           tx=$(jq -er 'select(.cooperative == true and .verified_turns > 0 and (.reply | length > 0)) |
             .settle_tx | select(test("^0x[a-f0-9]{64}$"))' "$dir/result.json")
           channel=$(jq -er '.channel // .channelId // .channel_id // empty' "$dir/result.json") || channel=
@@ -1449,5 +1210,6 @@ jobs:
               printf '</pre>\n'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+
 
 
