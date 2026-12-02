@@ -53,8 +53,28 @@ jobs:
           if [[ "$FLOP_ENABLED" != true ]]; then
             echo 'FLOP CLI Testnet automation is disabled.'
           fi
-      - name: Cache reviewed FLOP CLI npm packages
+      - name: Skip already-claimed cadence before npm install
+        id: cadence
         if: env.FLOP_ENABLED == 'true'
+        shell: bash
+        run: |
+          set -eu
+          minute=$(date -u +%M)
+          minute=$((10#$minute - 10#$minute % 5))
+          bucket="$(date -u +%Y-%m-%dT%H):$(printf '%02d' "$minute")"
+          response=
+          if response=$(gh api --method GET "repos/$GITHUB_REPOSITORY/contents/flop-cli-hourly.json" -f ref=flop-inference-state 2>/dev/null); then
+            state=$(jq -er '.content' <<<"$response" | base64 --decode 2>/dev/null || true)
+            locked=$(jq -r '.cadence_lock.bucket // ""' <<<"$state" 2>/dev/null || true)
+            if [[ "$locked" == "$bucket" ]]; then
+              echo "FIVE_MINUTE_LOCK_HELD bucket=$bucket; skipping package install."
+              echo "should_run=false" >>"$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "should_run=true" >>"$GITHUB_OUTPUT"
+      - name: Cache reviewed FLOP CLI npm packages
+        if: env.FLOP_ENABLED == 'true' && steps.cadence.outputs.should_run != 'false'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ~/.npm
@@ -62,12 +82,12 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-flop-cli-npm-
       - name: Install the reviewed official CLI
-        if: env.FLOP_ENABLED == 'true'
+        if: env.FLOP_ENABLED == 'true' && steps.cadence.outputs.should_run != 'false'
         timeout-minutes: 12
         shell: bash
-        run: npm_config_fetch_retries=2 npm_config_fetch_timeout=90000 timeout 10m npm install --prefix "$RUNNER_TEMP/flop-cli" --ignore-scripts --no-audit --no-fund @flop-labs/cli@0.10.5 @flop-labs/sdk@0.14.1
+        run: npm_config_fetch_retries=2 npm_config_fetch_timeout=90000 timeout 10m npm install --prefix "$RUNNER_TEMP/flop-cli" --ignore-scripts --no-audit --no-fund @flop-labs/cli@0.10.8 @flop-labs/sdk@0.14.1
       - name: Reconcile faucet or run one real task with the official CLI
-        if: env.FLOP_ENABLED == 'true'
+        if: env.FLOP_ENABLED == 'true' && steps.cadence.outputs.should_run != 'false'
         shell: bash
         env:
           FLOP_KEYSTORE: ${{ secrets.FLOP_CLI_KEYSTORE_JSON }}
@@ -1325,7 +1345,7 @@ jobs:
           ' <<<"$state")
           save
           if ! "${signed[@]}" session run --via offer --miner "$MINER" --endpoint "$ENDPOINT" \
-            --model "$MODEL" --max-flop "$amount" --prompt "$TASK" --json >"$dir/result.json" 2>"$dir/session.err"; then
+            --model "$MODEL" --max-flop "$amount" --max-tokens 256 --prompt "$TASK" --json >"$dir/result.json" 2>"$dir/session.err"; then
             # Warnings may precede the CLI JSON. Extract public identifiers and
             # fixed diagnostic codes without printing arbitrary stderr or prompts.
             cat "$dir/session.err" "$dir/result.json" >"$dir/diagnostic.txt"
